@@ -1527,6 +1527,80 @@ canvas { max-width: 100%; }
     color: var(--primary-light);
 }
 
+/* ============================
+   NEW DAY SCHEDULE PICKER (dsp)
+   ============================ */
+.dsp-wrap { display: flex; flex-direction: column; gap: 12px; }
+
+.dsp-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.dsp-pill {
+    padding: 7px 14px;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    user-select: none;
+}
+.dsp-pill:hover {
+    background: rgba(99,102,241,0.1);
+    border-color: rgba(99,102,241,0.3);
+    color: var(--text);
+}
+.dsp-pill.active {
+    background: rgba(99,102,241,0.22);
+    border-color: var(--primary);
+    color: var(--primary-light);
+}
+
+.dsp-selected {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+}
+
+.dsp-time-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(99,102,241,0.08);
+    border: 1px solid rgba(99,102,241,0.25);
+    border-radius: 10px;
+    padding: 10px 14px;
+    animation: fadeIn .2s ease;
+}
+
+.dsp-day-label {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--primary-light);
+    min-width: 54px;
+}
+
+.dsp-remove {
+    margin-left: auto;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    transition: color 0.15s, background 0.15s;
+}
+.dsp-remove:hover { color: #f87171; background: rgba(248,113,113,0.1); }
+
+@keyframes fadeIn { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:translateY(0); } }
+
 .time-range-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1768,6 +1842,111 @@ canvas { max-width: 100%; }
     flex-shrink: 0;
 }
 
+/* ===== ROSTER TIMETABLE (all-students mode) ===== */
+.tt-roster-slot {
+    background: rgba(15,23,42,0.6);
+    border: 1px solid rgba(6,182,212,0.25);
+    border-left: 3px solid #06b6d4;
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-bottom: 6px;
+}
+.tt-roster-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 7px;
+}
+.tt-roster-time {
+    font-size: 13px;
+    font-weight: 700;
+    color: #06b6d4;
+}
+.tt-roster-badges {
+    display: flex;
+    gap: 5px;
+}
+.tt-rc-total {
+    background: rgba(6,182,212,0.15);
+    color: #67e8f9;
+    border-radius: 20px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+.tt-rc-paid {
+    background: rgba(34,197,94,0.15);
+    color: #4ade80;
+    border-radius: 20px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+.tt-roster-students {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.tt-roster-student {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+.tt-roster-student.tt-roster-paid {
+    background: rgba(6,182,212,0.08);
+    border: 1px solid rgba(6,182,212,0.2);
+}
+.tt-roster-student.tt-roster-unpaid {
+    background: rgba(100,116,139,0.07);
+    border: 1px solid rgba(100,116,139,0.15);
+    opacity: 0.7;
+}
+.tt-roster-sv-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.tt-roster-sv-badge {
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.tt-roster-sv-badge.paid {
+    background: rgba(34,197,94,0.2);
+    color: #4ade80;
+}
+.tt-roster-sv-badge.unpaid {
+    background: rgba(100,116,139,0.2);
+    color: #94a3b8;
+}
+.tt-roster-sv-name {
+    font-weight: 600;
+    color: #e2e8f0;
+    font-size: 12px;
+}
+.tt-roster-gv-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    padding-left: 2px;
+}
+.tt-roster-gv-label {
+    font-size: 10px;
+    color: var(--text-faint);
+    margin-right: 2px;
+}
+.tt-roster-gv-name {
+    color: #c4b5fd;
+    font-size: 11px;
+    font-weight: 500;
+}
+
 /* ===== CLASS TEACHER ASSIGNMENT PANEL ===== */
 .tt-assign-panel {
     display: flex;
@@ -1906,18 +2085,10 @@ canvas { max-width: 100%; }
     border-right: 1px solid rgba(255,255,255,0.04);
     min-width: 110px;
 }
-.tt-cell-empty {
-    background: rgba(255,255,255,0.01);
-}
+.tt-cell-empty,
 .tt-cell-closed {
-    background: repeating-linear-gradient(
-        135deg,
-        transparent,
-        transparent 6px,
-        rgba(255,255,255,0.02) 6px,
-        rgba(255,255,255,0.02) 12px
-    );
-    opacity: 0.4;
+    background: rgba(255,255,255,0.015);
+    opacity: 1;
 }
 .tt-out-of-range {
     text-align: center;
@@ -1928,6 +2099,82 @@ canvas { max-width: 100%; }
     border-radius: 8px;
     color: #f59e0b;
     font-size: 13px;
+}
+
+/* ===== TIMETABLE ATTENDANCE CHECKBOXES ===== */
+.tt-att-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 8px;
+    background: rgba(0,0,0,0.15);
+    border-top: 1px solid rgba(255,255,255,0.05);
+    margin-top: 5px;
+    border-radius: 0 0 5px 5px;
+    flex-wrap: wrap;
+}
+.tt-att-check {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-muted);
+    cursor: pointer;
+    user-select: none;
+}
+.tt-att-check input[type="checkbox"] {
+    accent-color: #06b6d4;
+    width: 13px;
+    height: 13px;
+    cursor: pointer;
+}
+.tt-att-check:hover { color: var(--text); }
+.tt-done-tick {
+    margin-left: auto;
+    font-size: 14px;
+    color: #22c55e;
+    font-weight: 700;
+}
+.tt-item-done {
+    border-left-color: #22c55e !important;
+    background: rgba(34,197,94,0.09) !important;
+}
+.tt-item-exam {
+    border-left: 3px solid #f43f5e;
+    background: rgba(244,63,94,0.1);
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+.tt-exam-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #f43f5e;
+    margin-top: 3px;
+}
+.tt-class-range {
+    font-size: 11px;
+    color: var(--text-faint);
+}
+.tt-progress-mini {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.tt-prog-bar {
+    width: 100px;
+    height: 4px;
+    background: rgba(255,255,255,0.1);
+    border-radius: 2px;
+    overflow: hidden;
+}
+.tt-prog-bar > div {
+    height: 100%;
+    background: linear-gradient(90deg,#6366f1,#8b5cf6);
+    border-radius: 2px;
+    transition: width 0.4s;
 }
 
 .tt-item {
@@ -2006,3 +2253,198 @@ canvas { max-width: 100%; }
     line-height: 1.4;
 }
 
+/* ===== SCHEDULE PAGE — SESSION CARDS ===== */
+.sc-header-bar {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 16px;
+    padding: 14px 16px; background: rgba(99,102,241,.07);
+    border-bottom: 1px solid rgba(255,255,255,.07); border-radius: 10px 10px 0 0;
+}
+.sc-class-chip  { font-size:11px;font-weight:700;font-family:monospace;padding:3px 9px;border-radius:5px;background:rgba(99,102,241,.2);color:#a5b4fc; }
+.sc-course-name { font-size:14px;font-weight:600;color:var(--text); }
+.sc-date-range  { font-size:11px;color:var(--text-faint); }
+.sc-progress-wrap { display:flex;flex-direction:column;gap:4px;min-width:180px; }
+.sc-progress-txt  { font-size:12px;color:var(--text-muted); }
+.sc-progress-bar  { height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden; }
+.sc-progress-fill { height:100%;background:linear-gradient(90deg,#6366f1,#10b981);border-radius:3px;transition:width .4s; }
+
+.sc-body { padding: 16px; display: flex; flex-direction: column; gap: 24px; }
+
+.sc-day-group { background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.07);border-radius:10px;overflow:hidden; }
+.sc-day-header { display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(99,102,241,.1);border-bottom:1px solid rgba(255,255,255,.07); }
+.sc-day-name  { font-weight:700;color:#a5b4fc;font-size:14px; }
+.sc-day-time  { font-size:12px;color:var(--text-muted);background:rgba(0,0,0,.2);padding:2px 8px;border-radius:6px; }
+.sc-day-count { margin-left:auto;font-size:11px;color:var(--text-faint); }
+
+.sc-sessions  { display:flex;flex-direction:column;gap:0; }
+.sc-session   { padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.05);transition:background .2s; }
+.sc-session:last-child { border-bottom:none; }
+.sc-session:hover { background:rgba(255,255,255,.02); }
+.sc-session.sc-done  { border-left:3px solid #10b981; }
+.sc-session.sc-today { background:rgba(99,102,241,.06); }
+
+.sc-session-date { display:flex;align-items:center;gap:8px;margin-bottom:10px; }
+.sc-session-no   { font-size:11px;font-weight:700;color:var(--text-faint);min-width:48px; }
+.sc-session-dt   { font-size:13px;font-weight:600;color:var(--text); }
+.sc-today-badge  { font-size:10px;background:rgba(99,102,241,.2);color:#a5b4fc;padding:1px 7px;border-radius:10px; }
+.sc-done-badge   { font-size:10px;background:rgba(16,185,129,.2);color:#10b981;padding:1px 7px;border-radius:10px; }
+
+.sc-session-body { display:flex;flex-direction:column;gap:8px;padding-left:56px; }
+.sc-sv-row,.sc-gv-row,.sc-att-row { display:flex;align-items:center;gap:8px;flex-wrap:wrap; }
+.sc-label    { font-size:12px;color:var(--text-faint);min-width:90px; }
+.sc-sv-name  { font-size:13px;color:#c7d2fe;font-weight:500; }
+.sc-gv-name  { font-size:13px;color:#6ee7b7;font-weight:500; }
+.sc-btn-edit,.sc-btn-del,.sc-btn-add { font-size:11px;padding:2px 9px;border-radius:6px;border:none;cursor:pointer;transition:background .2s; }
+.sc-btn-edit { background:rgba(99,102,241,.2);color:#a5b4fc; }
+.sc-btn-edit:hover { background:rgba(99,102,241,.35); }
+.sc-btn-del  { background:rgba(239,68,68,.15);color:#f87171; }
+.sc-btn-del:hover { background:rgba(239,68,68,.3); }
+.sc-btn-add  { background:rgba(16,185,129,.15);color:#10b981; }
+.sc-btn-add:hover { background:rgba(16,185,129,.3); }
+
+.sc-att-row { gap:16px; }
+.sc-att-check { display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);cursor:pointer; }
+.sc-att-check input { accent-color:#6366f1;width:14px;height:14px; }
+
+.sc-exam-section { background:rgba(244,63,94,.05);border:1px solid rgba(244,63,94,.2);border-radius:10px;overflow:hidden; }
+.sc-exam-header  { padding:10px 16px;font-weight:700;color:#f87171;font-size:13px;border-bottom:1px solid rgba(244,63,94,.15); }
+.sc-exam-item    { display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid rgba(255,255,255,.04); }
+.sc-exam-item:last-child { border-bottom:none; }
+.sc-exam-day   { font-size:13px;font-weight:600;color:#f9a8d4;min-width:70px; }
+.sc-exam-time  { font-size:12px;color:var(--text-muted); }
+.sc-exam-label { flex:1;font-size:13px;color:var(--text); }
+
+/* ===== TIMETABLE DATE PICKER ===== */
+.tt-date-picker {
+    background: rgba(30,32,48,0.9);
+    color: #e2e8f0;
+    border: 1px solid rgba(99,102,241,0.35);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 13px;
+    cursor: pointer;
+    outline: none;
+    height: 32px;
+}
+.tt-date-picker::-webkit-calendar-picker-indicator {
+    filter: invert(0.7);
+    cursor: pointer;
+}
+.tt-date-picker:focus { border-color: #6366f1; }
+
+/* ===== TIMETABLE TEXT LABELS ===== */
+.tt-sv-name-line {
+    font-size: 12px;
+    font-weight: 700;
+    color: #c7d2fe;
+    padding: 3px 0 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 150px;
+}
+.tt-info-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-wrap: wrap;
+    padding: 2px 0;
+}
+.tt-lbl {
+    font-size: 10px;
+    color: var(--text-faint);
+    white-space: nowrap;
+}
+.tt-gv-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #a5b4fc;
+    flex-wrap: wrap;
+}
+
+/* ===== ADD EXAM/MAKEUP BUTTON IN CELL ===== */
+.tt-add-special-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    background: rgba(6,182,212,0.07);
+    border: 1px dashed rgba(6,182,212,0.35);
+    border-radius: 6px;
+    color: rgba(6,182,212,0.6);
+    font-size: 16px;
+    font-weight: 300;
+    cursor: pointer;
+    margin-top: 4px;
+    transition: all 0.15s;
+    line-height: 1;
+}
+.tt-add-special-btn:hover {
+    background: rgba(6,182,212,0.18);
+    border-color: #06b6d4;
+    color: #67e8f9;
+}
+
+/* ===== SPECIAL SCHEDULE ITEM (EXAM / MAKEUP) ===== */
+.tt-item-special {
+    border-radius: 8px;
+    padding: 7px 28px 7px 10px;
+    margin-bottom: 6px;
+    position: relative;
+}
+.tt-special-label {
+    font-size: 11px;
+    font-weight: 700;
+    margin-top: 2px;
+}
+
+/* ===== LEGEND ===== */
+.tt-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 10px 16px;
+    border-top: 1px solid rgba(255,255,255,0.06);
+    margin-top: 4px;
+}
+.tt-legend-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.tt-legend-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    flex-shrink: 0;
+}
+
+/* ===== COURSE TAG IN ALL-MODE CELL ===== */
+.tt-item-course-tag {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 600;
+    color: rgba(165,180,252,0.75);
+    background: rgba(99,102,241,0.12);
+    border-radius: 4px;
+    padding: 1px 6px;
+    margin-top: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 150px;
+}
+
+/* ===== WEEK LABEL IN NAV RIGHT ===== */
+.tt-week-label {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}

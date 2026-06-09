@@ -111,9 +111,16 @@ class classcontrol extends Controller {
 
     // --- SCHEDULE ---
     public function indexSchedule() {
-        $classId = isset($_GET['class_id']) ? (int)$_GET['class_id'] : 0;
-        if (!$classId) $this->json(['error' => 'class_id is required'], 400);
-        $schedules = $this->classModel->getSchedulesByClass($classId);
+        $classId   = isset($_GET['class_id'])   ? (int)$_GET['class_id']   : 0;
+        $studentId = isset($_GET['student_id']) ? (int)$_GET['student_id'] : null;
+        // Allow fetching all schedules for a student across all classes
+        if (!$classId && $studentId) {
+            $schedules = $this->classModel->getAllSchedulesByStudent($studentId);
+            $this->json(['data' => $schedules]);
+            return;
+        }
+        if (!$classId) { $this->json(['error' => 'class_id is required'], 400); return; }
+        $schedules = $this->classModel->getSchedulesByClass($classId, $studentId);
         $this->json(['data' => $schedules]);
     }
 
@@ -156,11 +163,17 @@ class classcontrol extends Controller {
 
     // --- ATTENDANCE ---
     public function indexAttendance() {
-        $classId = isset($_GET['class_id']) ? (int)$_GET['class_id'] : null;
-        $date = isset($_GET['date']) ? $_GET['date'] : date('Y-m-d');
-        if (!$classId) $this->json(['error' => 'class_id is required'], 400);
+        $classId   = isset($_GET['class_id'])   ? (int)$_GET['class_id']   : null;
+        $studentId = isset($_GET['student_id']) ? (int)$_GET['student_id'] : null;
+        $date      = isset($_GET['date'])       ? $_GET['date']             : null;
 
-        $attendance = $this->classModel->getAttendanceByClassAndDate($classId, $date);
+        if (!$classId) { $this->json(['error' => 'class_id is required'], 400); return; }
+
+        if ($studentId) {
+            $attendance = $this->classModel->getAttendanceByStudentAndClass($classId, $studentId);
+        } else {
+            $attendance = $this->classModel->getAttendanceByClassAndDate($classId, $date ?? date('Y-m-d'));
+        }
         $this->json(['data' => $attendance]);
     }
 

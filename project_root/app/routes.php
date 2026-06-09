@@ -49,7 +49,7 @@ $router->put('/enrollments/{id}', [classcontrol::class, 'updateEnrollment'], [$a
 $router->delete('/enrollments/{id}', [classcontrol::class, 'deleteEnrollment'], [$auth, $academicStaffOrManager]);
 
 $router->get('/attendance', [classcontrol::class, 'indexAttendance'], [$auth]);
-$router->post('/attendance', [classcontrol::class, 'storeAttendance'], [$auth, $teacher]);
+$router->post('/attendance', [classcontrol::class, 'storeAttendance'], [$auth]);
 $router->delete('/attendance/{id}', [classcontrol::class, 'deleteAttendance'], [$auth, $managerOrAdmin]);
 
 $router->get('/tuitions', [classcontrol::class, 'indexTuition'], [$auth, $accountant]);

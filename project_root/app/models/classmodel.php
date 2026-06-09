@@ -324,33 +324,60 @@ class classmodel {
         $stmt->execute(['id' => $id]);
         if (!$stmt->fetch()) return ['error' => 'Không tìm thấy lớp học'];
 
-        $chk = $this->db->prepare("SELECT COUNT(*) FROM enrollments WHERE class_id=:id");
-        $chk->execute(['id' => $id]);
-        if ($chk->fetchColumn() > 0)
-            return ['error' => 'Không thể xóa: lớp học đang có học viên đăng ký. Hãy xóa các đăng ký trước.'];
-
-        $chk2 = $this->db->prepare("SELECT COUNT(*) FROM schedules WHERE class_id=:id");
-        $chk2->execute(['id' => $id]);
-        if ($chk2->fetchColumn() > 0)
-            return ['error' => 'Không thể xóa: lớp học đang có lịch học. Hãy xóa lịch học trước.'];
-
-        $chk3 = $this->db->prepare("SELECT COUNT(*) FROM teacher_assignments WHERE class_id=:id");
-        $chk3->execute(['id' => $id]);
-        if ($chk3->fetchColumn() > 0)
-            return ['error' => 'Không thể xóa: lớp học có phân công giáo viên. Hãy xóa các phân công trước.'];
-
         try {
-            $ok = $this->db->prepare("DELETE FROM classes WHERE id=:id")->execute(['id' => $id]);
-            return $ok ? ['success' => true] : ['error' => 'Xóa thất bại'];
+            $this->db->beginTransaction();
+            // Cascade delete: attendance → teacher_assignments → schedules → tuition_payments → enrollments → class
+            $this->db->prepare("DELETE FROM attendance WHERE class_id=:id")->execute(['id'=>$id]);
+            $this->db->prepare("DELETE FROM teacher_assignments WHERE class_id=:id")->execute(['id'=>$id]);
+            $this->db->prepare("DELETE FROM schedules WHERE class_id=:id")->execute(['id'=>$id]);
+            $this->db->prepare("UPDATE tuition_payments SET class_id=NULL WHERE class_id=:id")->execute(['id'=>$id]);
+            $this->db->prepare("DELETE FROM enrollments WHERE class_id=:id")->execute(['id'=>$id]);
+            $this->db->prepare("DELETE FROM classes WHERE id=:id")->execute(['id'=>$id]);
+            $this->db->commit();
+            return ['success' => true];
         } catch (\PDOException $e) {
-            return ['error' => 'Không thể xóa do ràng buộc dữ liệu'];
+            $this->db->rollBack();
+            return ['error' => 'Xóa thất bại: ' . $e->getMessage()];
         }
     }
 
     // ==========================================
     // --- SCHEDULE LOGIC -----------------------
     // ==========================================
-    public function getSchedulesByClass($classId) {
+    public function getAllSchedulesByStudent($studentId) {
+        // Get all classes this student is enrolled & paid in, then return ALL schedules for those classes
+        $stmt = $this->db->prepare("
+            SELECT s.*,
+                   cl.class_code,
+                   cl.start_date  AS class_start_date,
+                   cl.end_date    AS class_end_date,
+                   co.course_name,
+                   co.duration_weeks AS num_sessions
+            FROM schedules s
+            JOIN classes cl  ON s.class_id  = cl.id
+            JOIN courses co  ON cl.course_id = co.id
+            WHERE (
+                (s.schedule_type = 'REGULAR' AND s.student_id = :sid1)
+                OR
+                (s.schedule_type IN ('EXAM','MAKEUP') AND s.class_id IN (
+                    SELECT class_id FROM schedules WHERE student_id = :sid2 AND schedule_type = 'REGULAR'
+                ))
+            )
+            ORDER BY s.class_id ASC, s.day_of_week ASC, s.start_time ASC
+        ");
+        $stmt->execute(['sid1' => $studentId, 'sid2' => $studentId]);
+        return $stmt->fetchAll();
+    }
+
+    public function getSchedulesByClass($classId, $studentId = null) {
+        $params = ['class_id' => $classId];
+        if ($studentId) {
+            // REGULAR sessions: only for this student; EXAM/MAKEUP: show all (no student filter)
+            $where = "s.class_id = :class_id AND (s.schedule_type != 'REGULAR' OR s.student_id = :student_id)";
+            $params['student_id'] = $studentId;
+        } else {
+            $where = 's.class_id = :class_id';
+        }
         $stmt = $this->db->prepare("
             SELECT s.*,
                    cl.class_code,
@@ -359,16 +386,20 @@ class classmodel {
                    co.course_name,
                    co.duration_weeks AS num_sessions,
                    t.teacher_code,
-                   u.full_name AS teacher_name
+                   u.full_name  AS teacher_name,
+                   su.full_name AS sv_full_name,
+                   st.student_code AS sv_code
             FROM schedules s
             JOIN classes cl  ON s.class_id  = cl.id
             JOIN courses co  ON cl.course_id = co.id
-            LEFT JOIN teachers t ON cl.teacher_id = t.id
-            LEFT JOIN users    u ON t.user_id      = u.id
-            WHERE s.class_id = :class_id
-            ORDER BY s.day_of_week ASC, s.start_time ASC
+            LEFT JOIN teachers t  ON cl.teacher_id = t.id
+            LEFT JOIN users    u  ON t.user_id      = u.id
+            LEFT JOIN students st ON s.student_id   = st.id
+            LEFT JOIN users    su ON st.user_id      = su.id
+            WHERE $where
+            ORDER BY s.day_of_week ASC, s.start_time ASC, su.full_name ASC
         ");
-        $stmt->execute(['class_id' => $classId]);
+        $stmt->execute($params);
         return $stmt->fetchAll();
     }
 
@@ -404,33 +435,59 @@ class classmodel {
         $stmtClass->execute(['class_id' => $data['class_id']]);
         if (!$stmtClass->fetch()) return ['error' => 'Class does not exist'];
 
-        // Skip if exact same slot already exists for this class (idempotent)
-        $dup = $this->db->prepare("
-            SELECT id FROM schedules
-            WHERE class_id=:cid AND day_of_week=:dow AND start_time=:st AND end_time=:et
-            LIMIT 1
-        ");
-        $dup->execute([
-            'cid' => $data['class_id'],
-            'dow' => $data['day_of_week'],
-            'st'  => $data['start_time'],
-            'et'  => $data['end_time'],
-        ]);
-        if ($existing = $dup->fetch()) {
-            return ['success' => true, 'id' => $existing['id']];
+        $studentId       = isset($data['student_id']) ? (int)$data['student_id'] : null;
+        $schedTypeChk    = $data['schedule_type'] ?? 'REGULAR';
+        $specificDateChk = ($schedTypeChk !== 'REGULAR' && !empty($data['specific_date'])) ? $data['specific_date'] : null;
+
+        if ($schedTypeChk === 'REGULAR') {
+            // For REGULAR: one slot per (class, student, day_of_week) — update time if already exists
+            $dupSql    = "SELECT id FROM schedules WHERE class_id=:cid AND day_of_week=:dow AND schedule_type='REGULAR' AND specific_date IS NULL";
+            $dupParams = ['cid' => $data['class_id'], 'dow' => $data['day_of_week']];
+            if ($studentId) { $dupSql .= ' AND student_id=:sid'; $dupParams['sid'] = $studentId; }
+            $dup = $this->db->prepare($dupSql . ' LIMIT 1');
+            $dup->execute($dupParams);
+            if ($existing = $dup->fetch()) {
+                // Update the time slot instead of inserting duplicate
+                $this->db->prepare("UPDATE schedules SET start_time=:st, end_time=:et WHERE id=:id")
+                         ->execute(['st'=>$data['start_time'],'et'=>$data['end_time'],'id'=>$existing['id']]);
+                return ['success' => true, 'id' => $existing['id']];
+            }
+        } else {
+            // For EXAM/MAKEUP: match on type + specific_date (each dated event is unique)
+            $dupSql    = "SELECT id FROM schedules WHERE class_id=:cid AND day_of_week=:dow AND start_time=:st AND end_time=:et AND schedule_type=:stype";
+            $dupParams = ['cid'=>$data['class_id'],'dow'=>$data['day_of_week'],'st'=>$data['start_time'],'et'=>$data['end_time'],'stype'=>$schedTypeChk];
+            if ($studentId) { $dupSql .= ' AND student_id=:sid'; $dupParams['sid'] = $studentId; }
+            if ($specificDateChk) { $dupSql .= ' AND specific_date=:sdate'; $dupParams['sdate'] = $specificDateChk; }
+            else                  { $dupSql .= ' AND specific_date IS NULL'; }
+            $dup = $this->db->prepare($dupSql . ' LIMIT 1');
+            $dup->execute($dupParams);
+            if ($existing = $dup->fetch()) {
+                return ['success' => true, 'id' => $existing['id']];
+            }
         }
 
+        $studentId      = isset($data['student_id'])      ? (int)$data['student_id']    : null;
+        $examLabel      = $data['exam_label']      ?? null;
+        $examSupervisor = $data['exam_supervisor']  ?? null;
+        $schedType      = $data['schedule_type']   ?? 'REGULAR';
+        // For EXAM and MAKEUP, store the exact specific_date so they only appear on that day
+        $specificDate   = ($schedType !== 'REGULAR' && !empty($data['specific_date']))
+                          ? $data['specific_date'] : null;
         $stmt = $this->db->prepare("
-            INSERT INTO schedules (class_id, day_of_week, start_time, end_time, schedule_type) 
-            VALUES (:class_id, :day_of_week, :start_time, :end_time, :schedule_type)
+            INSERT INTO schedules (class_id, student_id, day_of_week, specific_date, start_time, end_time, schedule_type, exam_label, exam_supervisor)
+            VALUES (:class_id, :student_id, :day_of_week, :specific_date, :start_time, :end_time, :schedule_type, :exam_label, :exam_supervisor)
         ");
 
         $success = $stmt->execute([
-            'class_id'      => $data['class_id'],
-            'day_of_week'   => $data['day_of_week'],
-            'start_time'    => $data['start_time'],
-            'end_time'      => $data['end_time'],
-            'schedule_type' => $data['schedule_type'] ?? 'REGULAR',
+            'class_id'        => $data['class_id'],
+            'student_id'      => $studentId,
+            'day_of_week'     => $data['day_of_week'],
+            'specific_date'   => $specificDate,
+            'start_time'      => $data['start_time'],
+            'end_time'        => $data['end_time'],
+            'schedule_type'   => $schedType,
+            'exam_label'      => $examLabel,
+            'exam_supervisor' => $examSupervisor,
         ]);
 
         if ($success) return ['success' => true, 'id' => $this->db->lastInsertId()];
@@ -530,11 +587,12 @@ class classmodel {
 
             $tuitionPayStatus = ($paymentStatus === 'PAID') ? 'COMPLETED' : 'UNPAID';
             $stmtTuition = $this->db->prepare("
-                INSERT INTO tuition_payments (student_id, amount, payment_date, payment_status)
-                VALUES (:sid, :amount, CURRENT_DATE, :ps)
+                INSERT INTO tuition_payments (student_id, class_id, amount, payment_date, payment_status)
+                VALUES (:sid, :cid, :amount, CURRENT_DATE, :ps)
             ");
             $stmtTuition->execute([
                 'sid'    => $studentId,
+                'cid'    => $classId,
                 'amount' => $classData['tuition_fee'],
                 'ps'     => $tuitionPayStatus,
             ]);
@@ -587,42 +645,49 @@ class classmodel {
             default    => 'UNPAID',
         };
 
-        // Lấy tuition_fee của lớp học trong enrollment này
+        // Lấy tuition_fee VÀ class_id của lớp học trong enrollment này
         $feeStmt = $this->db->prepare("
-            SELECT c.tuition_fee
+            SELECT c.tuition_fee, e.class_id
             FROM enrollments e
             JOIN classes cl ON e.class_id = cl.id
             JOIN courses c  ON cl.course_id = c.id
             WHERE e.id = :eid
         ");
         $feeStmt->execute(['eid' => $id]);
-        $tuitionFee = ($feeStmt->fetch(PDO::FETCH_ASSOC) ?: [])['tuition_fee'] ?? null;
+        $feeRow     = $feeStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        $tuitionFee = $feeRow['tuition_fee'] ?? null;
+        $classIdRef = $feeRow['class_id']    ?? null;
 
         if ($tuitionFee !== null) {
-            // Tìm bản ghi tuition_payment khớp student + amount
+            // Tìm bản ghi tuition_payment khớp chính xác student + class_id
             $existStmt = $this->db->prepare("
                 SELECT id FROM tuition_payments
-                WHERE student_id=:sid AND amount=:amount
+                WHERE student_id = :sid AND class_id = :cid
                 ORDER BY id ASC LIMIT 1
             ");
-            $existStmt->execute(['sid' => $studentId, 'amount' => $tuitionFee]);
+            $existStmt->execute(['sid' => $studentId, 'cid' => $classIdRef]);
             $existPay = $existStmt->fetch(PDO::FETCH_ASSOC);
 
             $payMethod = $data['payment_method'] ?? null;
             if ($existPay) {
                 $this->db->prepare("
                     UPDATE tuition_payments
-                    SET payment_status=:ts,
-                        payment_method=COALESCE(:method, payment_method),
-                        payment_date = CASE WHEN :ts2='COMPLETED' AND payment_date IS NULL THEN CURDATE() ELSE payment_date END
-                    WHERE id=:pid
-                ")->execute(['ts' => $tuitionStatus, 'ts2' => $tuitionStatus, 'method' => $payMethod, 'pid' => $existPay['id']]);
+                    SET payment_status = :ts,
+                        class_id       = COALESCE(class_id, :cid),
+                        payment_method = COALESCE(:method, payment_method),
+                        payment_date   = CASE
+                            WHEN :ts2 = 'COMPLETED' AND payment_date IS NULL THEN CURDATE()
+                            WHEN :ts3 != 'COMPLETED' THEN NULL
+                            ELSE payment_date
+                        END
+                    WHERE id = :pid
+                ")->execute(['ts' => $tuitionStatus, 'ts2' => $tuitionStatus, 'ts3' => $tuitionStatus, 'method' => $payMethod, 'cid' => $classIdRef, 'pid' => $existPay['id']]);
             } elseif ($tuitionStatus === 'COMPLETED') {
                 // Chưa có bản ghi — tạo mới
                 $this->db->prepare("
-                    INSERT INTO tuition_payments (student_id, amount, payment_date, payment_method, payment_status)
-                    VALUES (:sid, :amount, CURDATE(), :method, 'COMPLETED')
-                ")->execute(['sid' => $studentId, 'amount' => $tuitionFee, 'method' => $payMethod ?? 'CASH']);
+                    INSERT INTO tuition_payments (student_id, class_id, amount, payment_date, payment_method, payment_status)
+                    VALUES (:sid, :cid, :amount, CURDATE(), :method, 'COMPLETED')
+                ")->execute(['sid' => $studentId, 'cid' => $classIdRef, 'amount' => $tuitionFee, 'method' => $payMethod ?? 'CASH']);
             }
         }
 
@@ -640,6 +705,16 @@ class classmodel {
     // ==========================================
     // --- ATTENDANCE LOGIC ---------------------
     // ==========================================
+    public function getAttendanceByStudentAndClass($classId, $studentId) {
+        $stmt = $this->db->prepare("
+            SELECT * FROM attendance
+            WHERE class_id = :cid AND student_id = :sid
+            ORDER BY attendance_date ASC
+        ");
+        $stmt->execute(['cid' => $classId, 'sid' => $studentId]);
+        return $stmt->fetchAll();
+    }
+
     public function getAttendanceByClassAndDate($classId, $date) {
         $stmt = $this->db->prepare("
             SELECT a.*, s.student_code, u.full_name
@@ -653,37 +728,32 @@ class classmodel {
     }
 
     public function markAttendance($data) {
-        if (empty($data['class_id']) || empty($data['student_id']) || empty($data['attendance_date']) || empty($data['attendance_status'])) {
+        if (empty($data['class_id']) || empty($data['student_id']) || empty($data['attendance_date'])) {
             return ['error' => 'Missing required fields'];
         }
 
-        $classId = $data['class_id'];
-        $studentId = $data['student_id'];
-        $date = $data['attendance_date'];
-        $status = $data['attendance_status'];
-        $note = $data['note'] ?? '';
+        $classId        = $data['class_id'];
+        $studentId      = $data['student_id'];
+        $date           = $data['attendance_date'];
+        $status         = $data['attendance_status'] ?? 'PRESENT';
+        $note           = $data['note'] ?? '';
+        $teacherPresent = isset($data['teacher_present']) ? (int)$data['teacher_present'] : 0;
 
-        $stmtEnroll = $this->db->prepare("SELECT id FROM enrollments WHERE class_id = :cid AND student_id = :sid AND status = 'ACTIVE'");
-        $stmtEnroll->execute(['cid' => $classId, 'sid' => $studentId]);
-        if (!$stmtEnroll->fetch()) return ['error' => 'Student is not enrolled in this class'];
-
-        $stmtExist = $this->db->prepare("SELECT id FROM attendance WHERE class_id = :cid AND student_id = :sid AND attendance_date = :date");
+        $stmtExist = $this->db->prepare("SELECT id FROM attendance WHERE class_id=:cid AND student_id=:sid AND attendance_date=:date");
         $stmtExist->execute(['cid' => $classId, 'sid' => $studentId, 'date' => $date]);
         $exist = $stmtExist->fetch();
 
         if ($exist) {
-            $stmtUpdate = $this->db->prepare("
-                UPDATE attendance 
-                SET attendance_status = :status, note = :note 
-                WHERE id = :id
-            ");
-            $success = $stmtUpdate->execute(['status' => $status, 'note' => $note, 'id' => $exist['id']]);
+            $success = $this->db->prepare("
+                UPDATE attendance
+                SET attendance_status=:status, tinh_luong=:tl, note=:note
+                WHERE id=:id
+            ")->execute(['status' => $status, 'tl' => $teacherPresent, 'note' => $note, 'id' => $exist['id']]);
         } else {
-            $stmtInsert = $this->db->prepare("
-                INSERT INTO attendance (class_id, student_id, attendance_date, attendance_status, note) 
-                VALUES (:cid, :sid, :date, :status, :note)
-            ");
-            $success = $stmtInsert->execute(['cid' => $classId, 'sid' => $studentId, 'date' => $date, 'status' => $status, 'note' => $note]);
+            $success = $this->db->prepare("
+                INSERT INTO attendance (class_id, student_id, attendance_date, attendance_status, tinh_luong, note)
+                VALUES (:cid, :sid, :date, :status, :tl, :note)
+            ")->execute(['cid' => $classId, 'sid' => $studentId, 'date' => $date, 'status' => $status, 'tl' => $teacherPresent, 'note' => $note]);
         }
 
         if ($success) return ['success' => true];
@@ -741,11 +811,19 @@ class classmodel {
     // --- REPORTING & ANALYTICS LOGIC ----------
     // ==========================================
     public function getRevenueByMonth() {
+        // Group revenue by class START month (not payment date)
+        // Only count payments that have a matching PAID enrollment
         $stmt = $this->db->prepare("
-            SELECT DATE_FORMAT(payment_date, '%Y-%m') as month, SUM(amount) as total_revenue
-            FROM tuition_payments
-            WHERE payment_status = 'COMPLETED'
-            GROUP BY DATE_FORMAT(payment_date, '%Y-%m')
+            SELECT
+                DATE_FORMAT(cl.start_date, '%Y-%m') AS month,
+                SUM(tp.amount) AS total_revenue
+            FROM tuition_payments tp
+            JOIN classes cl     ON tp.class_id   = cl.id
+            JOIN enrollments e  ON e.student_id  = tp.student_id
+                                AND e.class_id   = tp.class_id
+                                AND e.payment_status IN ('PAID','COMPLETED')
+            WHERE tp.payment_status = 'COMPLETED'
+            GROUP BY month
             ORDER BY month DESC
         ");
         $stmt->execute();

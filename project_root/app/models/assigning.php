@@ -43,38 +43,42 @@ class assigning {
             return ['error' => 'Thiếu teacher_id, class_id hoặc student_id'];
         }
 
-        $teacherId = (int)$data['teacher_id'];
-        $classId   = (int)$data['class_id'];
-        $studentId = (int)$data['student_id'];
+        $teacherId  = (int)$data['teacher_id'];
+        $classId    = (int)$data['class_id'];
+        $studentId  = (int)$data['student_id'];
+        $dayOfWeek  = isset($data['day_of_week']) ? (int)$data['day_of_week'] : null;
 
-        // Kiểm tra teacher, class, student tồn tại
-        if (!$this->db->prepare("SELECT id FROM teachers WHERE id=:id")->execute(['id'=>$teacherId])
-            || !$this->db->query("SELECT id FROM teachers WHERE id=$teacherId")->fetch())
+        if (!$this->db->query("SELECT id FROM teachers WHERE id=$teacherId")->fetch())
             return ['error' => 'Giáo viên không tồn tại'];
-
         if (!$this->db->query("SELECT id FROM classes WHERE id=$classId")->fetch())
             return ['error' => 'Lớp không tồn tại'];
-
         if (!$this->db->query("SELECT id FROM students WHERE id=$studentId")->fetch())
             return ['error' => 'Học viên không tồn tại'];
 
-        // Kiểm tra học sinh đã đăng ký lớp này chưa
         $enrolled = $this->db->prepare("SELECT id FROM enrollments WHERE student_id=:sid AND class_id=:cid");
         $enrolled->execute(['sid'=>$studentId, 'cid'=>$classId]);
         if (!$enrolled->fetch()) return ['error' => 'Học viên chưa đăng ký lớp này'];
 
-        // Nếu đã có assignment cho cặp (student, class) này → xóa cũ để tạo mới
-        $this->db->prepare("DELETE FROM teacher_assignments WHERE student_id=:sid AND class_id=:cid")
-                 ->execute(['sid'=>$studentId, 'cid'=>$classId]);
+        if ($dayOfWeek) {
+            // Delete both: the specific-day record AND any global (no-day) record for same class+student
+            // This prevents old global records from bleeding into other days
+            $this->db->prepare("DELETE FROM teacher_assignments WHERE student_id=:sid AND class_id=:cid AND (day_of_week=:dow OR day_of_week IS NULL)")
+                     ->execute(['sid'=>$studentId,'cid'=>$classId,'dow'=>$dayOfWeek]);
+        } else {
+            // Global assignment — delete existing global record only
+            $this->db->prepare("DELETE FROM teacher_assignments WHERE student_id=:sid AND class_id=:cid AND day_of_week IS NULL")
+                     ->execute(['sid'=>$studentId,'cid'=>$classId]);
+        }
 
         $stmt = $this->db->prepare("
-            INSERT INTO teacher_assignments (teacher_id, class_id, student_id, assigned_by, assignment_status)
-            VALUES (:teacher_id, :class_id, :student_id, :assigned_by, 'CONFIRMED')
+            INSERT INTO teacher_assignments (teacher_id, class_id, student_id, day_of_week, assigned_by, assignment_status)
+            VALUES (:teacher_id, :class_id, :student_id, :day_of_week, :assigned_by, 'CONFIRMED')
         ");
         $ok = $stmt->execute([
             'teacher_id'  => $teacherId,
             'class_id'    => $classId,
             'student_id'  => $studentId,
+            'day_of_week' => $dayOfWeek,
             'assigned_by' => $assignedByUserId,
         ]);
         return $ok ? ['success' => true, 'id' => $this->db->lastInsertId()] : ['error' => 'Không thể phân công'];
@@ -88,8 +92,9 @@ class assigning {
 
         $fields = [];
         $params = ['id' => $id];
-        if (!empty($data['teacher_id'])) { $fields[] = 'teacher_id=:teacher_id'; $params['teacher_id'] = $data['teacher_id']; }
-        if (!empty($data['student_id'])) { $fields[] = 'student_id=:student_id'; $params['student_id'] = $data['student_id']; }
+        if (!empty($data['teacher_id']))        { $fields[] = 'teacher_id=:teacher_id';               $params['teacher_id']        = $data['teacher_id']; }
+        if (!empty($data['student_id']))        { $fields[] = 'student_id=:student_id';               $params['student_id']        = $data['student_id']; }
+        if (array_key_exists('day_of_week',$data)) { $fields[] = 'day_of_week=:day_of_week';          $params['day_of_week']       = $data['day_of_week']; }
         if (!empty($data['assignment_status'])) { $fields[] = 'assignment_status=:assignment_status'; $params['assignment_status'] = $data['assignment_status']; }
         if (!$fields) return ['error' => 'No fields to update'];
 

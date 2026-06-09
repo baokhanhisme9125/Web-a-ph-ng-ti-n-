@@ -48,10 +48,6 @@
                 <span class="nav-icon">📅</span>
                 <span class="nav-label" data-i18n="nav_schedules">Lịch học</span>
             </a>
-            <a href="#" class="nav-item" data-page="attendance">
-                <span class="nav-icon">✅</span>
-                <span class="nav-label" data-i18n="nav_attendance">Điểm danh</span>
-            </a>
 
             <div class="nav-section-label" data-i18n="nav_reports_section">Báo cáo</div>
             <a href="#" class="nav-item" data-page="reports">
@@ -220,7 +216,6 @@
                 </div>
             </div>
 
-            <!-- Assignments Page -->
             <!-- Schedules Page -->
             <div id="page-schedules" class="page">
                 <div class="page-actions">
@@ -228,20 +223,20 @@
                 </div>
                 <div class="card card-filter">
                     <div class="filter-row" style="flex-wrap:wrap;gap:12px;align-items:center">
-                        <label style="font-size:13px;color:var(--text-muted);white-space:nowrap">Chọn lớp:</label>
-                        <select id="schedule-class-id" style="flex:1;max-width:400px;background:#1e2030;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:14px">
-                            <option value="">-- Chọn lớp để xem lịch --</option>
+                        <label style="font-size:13px;color:var(--text-muted);white-space:nowrap">Học viên:</label>
+                        <select id="sched-student-id" style="flex:1;max-width:260px;background:#1e2030;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:14px">
+                            <option value="">-- Chọn học viên --</option>
+                        </select>
+                        <label style="font-size:13px;color:var(--text-muted);white-space:nowrap">Lớp:</label>
+                        <select id="schedule-class-id" style="flex:1;max-width:320px;background:#1e2030;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:14px">
+                            <option value="">-- Chọn lớp --</option>
+                            <option value="all">📚 Tất cả các khóa học (hiển thị)</option>
                         </select>
                         <button class="btn btn-secondary" id="btn-load-schedule">🔍 Xem lịch</button>
-                        <div class="tt-filter-tabs">
-                            <label class="tt-filter-tab"><input type="radio" name="sched-filter" value="all" checked onchange="loadSchedules()">Tất cả</label>
-                            <label class="tt-filter-tab"><input type="radio" name="sched-filter" value="class" onchange="loadSchedules()">📘 Lịch học</label>
-                            <label class="tt-filter-tab"><input type="radio" name="sched-filter" value="exam" onchange="loadSchedules()">📝 Lịch thi</label>
-                        </div>
                     </div>
                 </div>
-                <div class="card" style="overflow-x:auto;padding:0">
-                    <div id="schedules-table" style="padding:12px 0"><p style="color:var(--text-muted);text-align:center;padding:32px 0">Chọn lớp học ở trên rồi nhấn 🔍 Xem lịch</p></div>
+                <div class="card" style="padding:0">
+                    <div id="schedules-table" style="padding:16px"><p style="color:var(--text-muted);text-align:center;padding:32px 0">Chọn học viên và lớp học, sau đó nhấn 🔍 Xem lịch</p></div>
                 </div>
             </div>
 
@@ -283,8 +278,8 @@
                 </div>
             </div>
 
-            <!-- Attendance Page -->
-            <div id="page-attendance" class="page">
+            <!-- Attendance Page (merged into schedules) -->
+            <div id="page-attendance" class="page" style="display:none!important">
                 <div class="page-actions">
                     <h2 class="page-heading">✅ Điểm danh</h2>
                     <button class="btn btn-primary" id="btn-add-attendance">+ Ghi điểm danh</button>

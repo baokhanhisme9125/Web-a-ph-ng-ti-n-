@@ -241,6 +241,7 @@ function setupButtonListeners() {
         loadEnrollments();
     });
     on('btn-load-schedule',      () => loadSchedules());
+    // btn-add-exam removed – "+" is inline in each timetable cell
     on('btn-load-attendance',    () => loadAttendance());
     on('btn-add-attendance',     () => openAddAttendanceModal());
     on('btn-load-tuition',       () => loadTuitions(true));
@@ -489,8 +490,10 @@ async function loadClasses() {
     loading('classes-table');
     const res = await fetchAPI('/classes?limit=200');
     if (!res?.ok) { errState('classes-table'); return; }
+    const classRows = res.data.data || [];
+    classRows.forEach((r, i) => { r._seq = i + 1; });
     setHtml('classes-table', makeTable([
-        { key: 'id',           label: t('col_id') },
+        { key: '_seq',         label: t('col_id') },
         { key: 'class_code',   label: t('col_class_code') },
         { key: 'course_name',  label: t('col_course_name') },
         { key: 'room_name',    label: t('col_classroom'), render: r => r.room_name || '—' },
@@ -499,17 +502,17 @@ async function loadClasses() {
         { key: 'end_date',     label: t('col_end_date'),   render: r => fmtDate(r.end_date) },
         { key: 'status',       label: t('col_status'), render: r => statusBadge(r.status) },
         { key: '_act', label: '', render: r => `<td class="td-actions"><button class="btn-edit" onclick='openEditClassModal(${JSON.stringify(r)})'>Sửa</button><button class="btn-delete" onclick='deleteRecord("/classes/${r.id}","lớp ${r.class_code}",loadClasses)'>Xóa</button></td>` },
-    ], res.data.data));
+    ], classRows));
     document.getElementById('btn-add-class').textContent = t('btn_add_class');
     document.getElementById('btn-add-class').onclick = openAddClassModal;
 }
 
-// Auto-compute end_date: start + ceil(sessions/2) weeks
+// Auto-compute end_date: start + duration_weeks weeks (1 week = 1 học kỳ mini, 2 buổi/tuần)
 function _autoEndDate(startStr, sessions) {
     if (!startStr || !sessions) return '';
     const start = new Date(startStr);
     if (isNaN(start)) return '';
-    const weeks = Math.ceil(parseInt(sessions) / 2);
+    const weeks = parseInt(sessions); // duration_weeks = actual weeks
     const end = new Date(start);
     end.setDate(start.getDate() + weeks * 7);
     return end.toISOString().split('T')[0];
@@ -640,35 +643,45 @@ async function loadStudents() {
         enrollMap[e.student_id].push(e);
     });
 
-    // Fetch schedules for every unique class_id that appears in enrollments
-    const classIds = [...new Set(allEnrolls.map(e => e.class_id).filter(Boolean))];
-    const schedMap = {}; // schedMap[class_id] = [{ day_of_week, start_time, end_time }]
-    if (classIds.length > 0) {
-        const schedResults = await Promise.all(classIds.map(cid => fetchAPI(`/schedules?class_id=${cid}`)));
+    // Fetch schedules per (student_id, class_id) pair — only this student's slots
+    const schedMap = {}; // schedMap[`${studentId}_${classId}`] = [schedules]
+    const uniquePairs = [...new Map(allEnrolls.filter(e=>e.class_id && e.student_id)
+        .map(e => [`${e.student_id}_${e.class_id}`, e])).values()];
+    if (uniquePairs.length > 0) {
+        const schedResults = await Promise.all(
+            uniquePairs.map(e => fetchAPI(`/schedules?class_id=${e.class_id}&student_id=${e.student_id}`))
+        );
         schedResults.forEach((res, i) => {
             const list = res?.ok ? (res.data.data || []) : [];
-            schedMap[classIds[i]] = list;
+            schedMap[`${uniquePairs[i].student_id}_${uniquePairs[i].class_id}`] = list;
         });
     }
 
     const dayFull = {1:'CN',2:'Thứ 2',3:'Thứ 3',4:'Thứ 4',5:'Thứ 5',6:'Thứ 6',7:'Thứ 7'};
 
-    function renderScheduleBadge(classId) {
-        const list = schedMap[classId] || [];
+    function renderScheduleBadge(classId, studentId) {
+        const list = schedMap[`${studentId}_${classId}`] || [];
         if (!list.length) return '';
+        // Chỉ hiện lịch REGULAR của đúng học viên này
+        const regular = list.filter(s =>
+            (!s.schedule_type || s.schedule_type === 'REGULAR') &&
+            (String(s.student_id) === String(studentId))
+        );
+        if (!regular.length) return '';
         // Deduplicate by day+time key
         const seen = new Set();
-        const unique = list.filter(s => {
+        const unique = regular.filter(s => {
             const k = `${s.day_of_week}-${s.start_time}-${s.end_time}`;
             if (seen.has(k)) return false;
             seen.add(k); return true;
         });
-        // Sort by day (2=Mon...7=Sat,1=Sun)
+        // Sort by day (2=Mon...7=Sat,1=Sun) and take max 2
         const dayOrder = [2,3,4,5,6,7,1];
         unique.sort((a,b) => dayOrder.indexOf(a.day_of_week) - dayOrder.indexOf(b.day_of_week));
-        const parts = unique.map(s => `${dayFull[s.day_of_week]} ${s.start_time.slice(0,5)}–${s.end_time.slice(0,5)}`);
+        const top2  = unique.slice(0, 2);
+        const parts = top2.map(s => `${dayFull[s.day_of_week]} ${s.start_time.slice(0,5)}–${s.end_time.slice(0,5)}`);
         const chips = parts.map(p => `<span class="sv-sched-chip">${p}</span>`).join('');
-        return `<span class="sv-schedule-badge" title="${parts.join(' | ')}">🕐 ${chips}</span>`;
+        return `<span class="sv-schedule-badge" title="${parts.join(' | ')}">${chips}</span>`;
     }
 
     if (rows.length === 0) {
@@ -676,7 +689,7 @@ async function loadStudents() {
         return;
     }
 
-    const html = rows.map(r => {
+    const html = rows.map((r, idx) => {
         const enrolls = enrollMap[r.id] || [];
 
         const enrollSection = enrolls.length > 0 ? `
@@ -686,7 +699,7 @@ async function loadStudents() {
                     ${enrolls.map(e => {
                         const isPaid = e.payment_status === 'PAID' || e.payment_status === 'COMPLETED';
                         const fee    = fmtCurrency(e.tuition_amount || 0);
-                        const schedBadge = renderScheduleBadge(e.class_id);
+                        const schedBadge = isPaid ? renderScheduleBadge(e.class_id, e.student_id) : '';
                         return `
                         <div class="sv-enroll-item ${isPaid ? 'sv-paid' : 'sv-unpaid'}">
                             <span class="sv-class-badge">${e.class_code || '—'}</span>
@@ -697,7 +710,7 @@ async function loadStudents() {
                             ${isPaid
                                 ? `<span class="badge badge-paid">Đã thanh toán</span>
                                    <button class="btn-refund-inline" onclick='cancelPayment(${e.id},${e.tuition_id||0},loadStudents)'>Hủy TT</button>`
-                                : `<button class="btn-pay-inline" onclick='quickPayTuition(${e.tuition_id||0},${e.id},${e.class_id||0},loadStudents)'>Thanh toán</button>`
+                                : `<button class="btn-pay-inline" onclick='quickPayTuition(${e.tuition_id||0},${e.id},${e.class_id||0},loadStudents,${e.student_id||0})'>Thanh toán</button>`
                             }
                             </div>
                         </div>`;
@@ -711,7 +724,7 @@ async function loadStudents() {
         return `
         <div class="sv-card">
             <div class="sv-main-row">
-                <span class="id-chip">#${r.id}</span>
+                <span class="id-chip">#${idx + 1}</span>
                 <div class="sv-info">
                     <div class="sv-name-row">
                         <strong class="sv-code">${r.student_code}</strong>
@@ -1128,70 +1141,705 @@ async function openAddAssignmentModal() {
 // SCHEDULES
 // ============================================================
 async function loadSchedulesPage() {
-    const classRes = await fetchAPI('/classes?limit=200');
-    // API returns {"data":[...]} — so classRes.data is the body, classRes.data.data is the array
-    const body    = classRes?.data || {};
-    const classes = Array.isArray(body.data) ? body.data : (Array.isArray(body) ? body : []);
-    const sel = document.getElementById('schedule-class-id');
-    if (sel) {
-        const current = sel.value;
-        sel.innerHTML = `<option value="">-- Chọn lớp để xem lịch --</option>` +
-            classes.map(c => `<option value="${c.id}" ${c.id == current ? 'selected' : ''}>[${c.class_code}] ${c.course_name || ''} — ${c.status}</option>`).join('');
-        // Auto-load khi user chọn lớp
-        sel.onchange = () => loadSchedules();
+    const [studentRes, classRes] = await Promise.all([
+        fetchAPI('/students?limit=500'),
+        fetchAPI('/classes?limit=200'),
+    ]);
+    const students   = studentRes?.ok ? (studentRes.data.data || []) : [];
+    const allClasses = classRes?.ok   ? (classRes.data.data   || []) : [];
+
+    const stuSel = document.getElementById('sched-student-id');
+    if (stuSel) {
+        const prev = stuSel.value;
+        stuSel.innerHTML = `<option value="">-- Chọn học viên --</option>
+            <option value="all-students">👥 Tất cả học viên (theo lớp)</option>` +
+            students.map(s => `<option value="${s.id}">[${s.student_code}] ${s.full_name}</option>`).join('');
+        if (prev) stuSel.value = prev;
+
+        stuSel.onchange = async function() {
+            const sid = this.value;
+            const clsSel = document.getElementById('schedule-class-id');
+            if (!clsSel) return;
+
+            if (sid === 'all-students') {
+                // Roster mode: show all classes (admin selects a class to view all students)
+                clsSel.innerHTML = `<option value="">-- Chọn lớp --</option>` +
+                    allClasses.map(c => `<option value="${c.id}">[${c.class_code}] ${c.course_name || ''}</option>`).join('');
+                setHtml('schedules-table','<p style="color:var(--text-muted);text-align:center;padding:24px 0">Chọn lớp rồi nhấn Xem lịch để xem tất cả học viên</p>');
+                return;
+            }
+            if (!sid) { clsSel.innerHTML = '<option value="">-- Chọn lớp --</option>'; return; }
+
+            const er = await fetchAPI(`/enrollments?student_id=${sid}&limit=100`);
+            const enrList    = er?.ok ? (er.data.data || []) : [];
+            const paidClassIds = new Set(
+                enrList.filter(e => e.payment_status === 'PAID' || e.payment_status === 'COMPLETED')
+                       .map(e => String(e.class_id))
+            );
+            clsSel.innerHTML = `<option value="">-- Chọn lớp --</option>
+                <option value="all">📚 Tất cả các khóa học (hiển thị)</option>` +
+                allClasses.filter(c => paidClassIds.has(String(c.id)))
+                          .map(c => `<option value="${c.id}">[${c.class_code}] ${c.course_name || ''}</option>`)
+                          .join('');
+            setHtml('schedules-table','<p style="color:var(--text-muted);text-align:center;padding:24px 0">Chọn lớp rồi nhấn Xem lịch</p>');
+        };
     }
-    if (sel?.value) loadSchedules();
+
+    const btn = document.getElementById('btn-load-schedule');
+    if (btn) btn.onclick = () => { _ttLastClassId = null; _ttWeekOffset = 0; loadSchedules(); };
+
+    // "+" button is inline in each timetable cell (single-class mode only)
 }
 
-// ── week offset state ──────────────────────────────────────────
-let _ttWeekOffset = 0;
+function _fmtDMY(d) { return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`; }
+function _fmtISO(d) { return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+
+// Generate all dates of a given dayOfWeek (1=Sun,2=Mon…7=Sat) within [start,end]
+function _sessionDates(startStr, endStr, dayOfWeek) {
+    // Convert our day (1=Sun,2=Mon…7=Sat) to JS getDay() (0=Sun,1=Mon…6=Sat)
+    const jsDow = dayOfWeek === 1 ? 0 : dayOfWeek - 1;
+    const end = new Date(endStr.split('T')[0]);
+    const cur = new Date(startStr.split('T')[0]);
+    while (cur.getDay() !== jsDow) cur.setDate(cur.getDate() + 1);
+    const dates = [];
+    while (cur <= end) { dates.push(new Date(cur)); cur.setDate(cur.getDate() + 7); }
+    return dates;
+}
+
+// ── week offset for timetable navigation ──────────────────────
+let _ttWeekOffset  = 0;
+let _ttLastClassId = null; // tracks which class is currently shown
 
 function _getWeekDates(offset) {
-    const now  = new Date();
-    const dow  = now.getDay(); // 0=Sun
-    const mon  = new Date(now);
-    mon.setDate(now.getDate() - (dow === 0 ? 6 : dow - 1) + offset * 7);
-    return Array.from({length: 7}, (_, i) => { const d = new Date(mon); d.setDate(mon.getDate() + i); return d; });
+    const today = new Date();
+    const dow   = today.getDay(); // 0=Sun
+    const mon   = new Date(today);
+    mon.setDate(today.getDate() - (dow === 0 ? 6 : dow - 1) + offset * 7);
+    return Array.from({length:7}, (_, i) => { const d = new Date(mon); d.setDate(mon.getDate()+i); return d; });
 }
-function _fmtDMY(d) { return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`; }
 function _fmtDM(d)  { return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}`; }
 
+// ── main schedule loader (timetable view) ──────────────────────
+async function loadSchedules() {
+    const studentId   = document.getElementById('sched-student-id')?.value;
+    const classId     = document.getElementById('schedule-class-id')?.value;
+    const isRosterMode = (studentId === 'all-students');
+
+    if (!studentId || !classId) {
+        setHtml('schedules-table','<p style="color:var(--text-muted);text-align:center;padding:24px 0">Chọn học viên và lớp học, sau đó nhấn Xem lịch</p>');
+        return;
+    }
+    // Roster mode requires a specific class (not 'all')
+    if (isRosterMode && classId === 'all') {
+        setHtml('schedules-table','<p style="color:var(--text-muted);text-align:center;padding:24px 0">Vui lòng chọn một lớp cụ thể để xem danh sách học viên</p>');
+        return;
+    }
+    loading('schedules-table');
+
+    // ── Roster mode: show all students in one class ──────────────
+    if (isRosterMode) {
+        return loadRosterTimetable(classId);
+    }
+
+    // ── Fetch data ──────────────────────────────
+    const isAllMode = (classId === 'all');
+    const schedUrl  = isAllMode
+        ? `/schedules?student_id=${studentId}`
+        : `/schedules?class_id=${classId}&student_id=${studentId}`;
+    const assignUrl = isAllMode
+        ? `/teacher-assignments?student_id=${studentId}`
+        : `/teacher-assignments?class_id=${classId}&student_id=${studentId}`;
+    const attUrl    = isAllMode
+        ? `/attendance?student_id=${studentId}`
+        : `/attendance?class_id=${classId}&student_id=${studentId}`;
+
+    const [schedRes, assignRes, attRes] = await Promise.all([
+        fetchAPI(schedUrl),
+        fetchAPI(assignUrl),
+        fetchAPI(attUrl),
+    ]);
+
+    if (!schedRes?.ok) { errState('schedules-table'); return; }
+    const allSchedRows = schedRes.data.data || [];
+    const schedules    = allSchedRows.filter(s => s.schedule_type === 'REGULAR');
+    const specials     = allSchedRows.filter(s => s.schedule_type !== 'REGULAR'); // EXAM + MAKEUP
+    const assignments  = assignRes?.ok ? (assignRes.data.data || []) : [];
+    const attList      = attRes?.ok    ? (attRes.data.data    || []) : [];
+
+    const stuSel  = document.getElementById('sched-student-id');
+    const stuName = (stuSel?.selectedOptions[0]?.text || '').replace(/^\[.*?\]\s*/, '');
+
+    // class meta – use first schedule row for single-class mode, or derive for all
+    const metaRow    = allSchedRows[0] || {};
+    const classCode  = isAllMode ? 'TẤT CẢ' : (metaRow.class_code || '');
+    const courseName = isAllMode ? 'Tất cả khóa học' : (metaRow.course_name || '');
+    const startDate  = isAllMode ? null : metaRow.class_start_date;
+    const endDate    = isAllMode ? null : metaRow.class_end_date;
+    const numSess    = isAllMode ? 0    : (metaRow.num_sessions || 0);
+
+    // Auto-jump to class start week when switching to a new class
+    if (!isAllMode && startDate && _ttLastClassId !== classId) {
+        _ttLastClassId = classId;
+        const today      = new Date(); today.setHours(0,0,0,0);
+        const classStart = new Date(startDate); classStart.setHours(0,0,0,0);
+        const diffMs     = classStart - today;
+        const diffWeeks  = Math.round(diffMs / (7 * 86400000));
+        if (_ttWeekOffset !== diffWeeks) {
+            _ttWeekOffset = diffWeeks;
+            return loadSchedules(); // re-render with correct week
+        }
+    }
+
+    // assignment map: class_id → assignment (or first for single mode)
+    const assignMap = {};
+    // Key by "classId_dayOfWeek" for per-day assignment
+    // Separate per-day records from global (no day_of_week) records
+    const globalAssigns = assignments.filter(a => !a.day_of_week);
+    const dayAssigns    = assignments.filter(a =>  a.day_of_week);
+    // Load global (fallback) first, then override with specific-day records
+    globalAssigns.forEach(a => { assignMap[`${a.class_id}_all`] = a; });
+    dayAssigns.forEach(a    => { assignMap[`${a.class_id}_${a.day_of_week}`] = a; });
+    const defaultAssign = globalAssigns[0] || null;
+
+    // attendance map: date → record
+    const attMap = {};
+    attList.forEach(a => { attMap[a.attendance_date?.split('T')[0]] = a; });
+
+    const completed   = attList.filter(a => a.attendance_status === 'PRESENT' && a.tinh_luong == 1).length;
+    const progressPct = numSess ? Math.round(completed / numSess * 100) : 0;
+
+    if (!schedules.length && !specials.length) {
+        setHtml('schedules-table','<p style="color:var(--text-muted);text-align:center;padding:32px 0">Chưa có lịch học. Lịch sẽ tạo tự động sau khi thanh toán.</p>');
+        return;
+    }
+
+    // ── Timetable helpers ─────────────────────
+    const weekDates = _getWeekDates(_ttWeekOffset);
+    const weekStart = weekDates[0];
+    const weekEnd   = weekDates[6];
+    const dayOrder  = [2,3,4,5,6,7,1];
+    const dayLabels = {1:'CN',2:'Thứ 2',3:'Thứ 3',4:'Thứ 4',5:'Thứ 5',6:'Thứ 6',7:'Thứ 7'};
+    const dayIdx    = {2:0,3:1,4:2,5:3,6:4,7:5,1:6};
+    const _toDay    = s => s ? new Date(s.split('T')[0]) : null;
+
+    const classStartDay = _toDay(startDate);
+    const classEndDay   = _toDay(endDate);
+    const weekBeforeClass = classStartDay && _toDay(weekEnd.toISOString())   < classStartDay;
+    const weekAfterClass  = classEndDay   && _toDay(weekStart.toISOString()) > classEndDay;
+
+    // schedByDay: dayOfWeek → [sched rows] (multiple classes may share a day)
+    const schedByDay = {};
+    schedules.forEach(s => {
+        if (!schedByDay[s.day_of_week]) schedByDay[s.day_of_week] = [];
+        schedByDay[s.day_of_week].push(s);
+    });
+
+    // specialsByDate: "YYYY-MM-DD" → [specials]  (keyed by exact date, not day-of-week)
+    const specialsByDate = {};
+    specials.forEach(s => {
+        const key = s.specific_date ? s.specific_date.split('T')[0] : null;
+        if (!key) return; // skip if no specific_date (old records without date)
+        if (!specialsByDate[key]) specialsByDate[key] = [];
+        specialsByDate[key].push(s);
+    });
+
+    // ── Build cell ───────────────────────────
+    function buildCell(d) {
+        const cellDate = _toDay(weekDates[dayIdx[d]].toISOString());
+        const iso      = _fmtISO(weekDates[dayIdx[d]]);
+
+        // In all-mode: only show rows whose class is active on this cellDate
+        const allRows = schedByDay[d] || [];
+        const rows = isAllMode
+            ? allRows.filter(s => {
+                const sd = s.class_start_date ? _toDay(s.class_start_date) : null;
+                const ed = s.class_end_date   ? _toDay(s.class_end_date)   : null;
+                return (!sd || cellDate >= sd) && (!ed || cellDate <= ed);
+            })
+            : allRows;
+
+        const spRows = specialsByDate[iso] || [];
+
+        const outOfRange = !isAllMode && (
+            (classStartDay && cellDate < classStartDay) ||
+            (classEndDay   && cellDate > classEndDay)
+        );
+        const inRange = !isAllMode && !outOfRange;
+
+        // Empty cell with no content and not in range → blank
+        if (!rows.length && !spRows.length && !inRange) {
+            return `<td class="tt-cell tt-cell-empty"></td>`;
+        }
+        // Out of range, no specials → closed indicator
+        if (outOfRange && !spRows.length) {
+            return `<td class="tt-cell tt-cell-closed"></td>`;
+        }
+
+        const att      = attMap[iso];
+        const svPres   = att ? att.attendance_status === 'PRESENT' : false;
+        const gvPres   = att ? att.tinh_luong == 1 : false;
+        const bothDone = svPres && gvPres;
+
+        let cellContent = '';
+
+        // Regular schedule items
+        rows.forEach(sched => {
+            if (outOfRange) return;
+            // Per-day assignment takes priority over global (class-wide) fallback
+            const assign = assignMap[`${sched.class_id}_${d}`] || assignMap[`${sched.class_id}_all`] || null;
+            const cid        = sched.class_id;
+            const gvName     = assign ? (assign.teacher_name || assign.teacher_code || '') : '';
+            const assignId   = assign ? assign.id : 0;
+            const assignHtml = assign
+                ? `<div class="tt-gv-line">${gvName}
+                       ${!isAllMode ? `<button class="tt-teacher-btn tt-teacher-edit" onclick="openAssignTeacherModal(${cid},${studentId},${assignId},'',${JSON.stringify([])},${d})">Sửa</button>
+                       <button class="tt-teacher-btn tt-teacher-del"  onclick="deleteStudentTeacher(${assignId})">Xóa</button>` : ''}
+                   </div>`
+                : (!isAllMode ? `<button class="tt-add-teacher-btn" onclick="openAssignTeacherModal(${cid},${studentId},0,'',${JSON.stringify([])},${d})">+ Thêm GV</button>` : '<span style="color:var(--text-faint);font-size:10px">Chưa có GV</span>');
+
+            const _bc = bothDone ? '#22c55e' : '#06b6d4';
+            const _bg = bothDone ? 'rgba(34,197,94,0.09)' : 'rgba(6,182,212,0.09)';
+            cellContent += `<div class="tt-item${bothDone?' tt-item-done':''}" style="border-left:3px solid ${_bc};background:${_bg}">
+                <div class="tt-item-time">${sched.start_time.slice(0,5)} – ${sched.end_time.slice(0,5)}</div>
+                <div class="tt-sv-name-line">${stuName}</div>
+                <div class="tt-info-line"><span class="tt-lbl">Giáo viên dạy:</span> ${assignHtml}</div>
+                ${isAllMode
+                    ? `<div class="tt-item-course-tag">${sched.course_name || sched.class_code}</div>`
+                    : `<div class="tt-att-row">
+                    <span class="tt-lbl">Điểm danh:</span>
+                    <label class="tt-att-check">
+                        <input type="checkbox" ${gvPres?'checked':''} onchange="window._markAtt(${cid},${studentId},'${iso}',this.checked,${svPres?1:0})">
+                        <span>Giáo viên</span>
+                    </label>
+                    <label class="tt-att-check">
+                        <input type="checkbox" ${svPres?'checked':''} onchange="window._markAtt(${cid},${studentId},'${iso}',${gvPres?1:0},this.checked)">
+                        <span>Học viên</span>
+                    </label>
+                    ${bothDone ? '<span class="tt-done-tick">✓</span>' : ''}
+                </div>`}
+            </div>`;
+        });
+
+        // Special items (EXAM, MAKEUP)
+        spRows.forEach(sp => {
+            const color = sp.schedule_type === 'EXAM' ? '#fde68a' : '#f59e0b';
+            const label = sp.schedule_type === 'EXAM' ? (sp.exam_label || 'Lịch thi') : 'Học bù';
+            const examBg = sp.schedule_type === 'EXAM' ? 'rgba(253,230,138,.13)' : 'rgba(0,0,0,.18)';
+            cellContent += `<div class="tt-item tt-item-special" style="border-left:3px solid ${color};background:${examBg}">
+                <div class="tt-item-time" style="color:${color}">${sp.start_time.slice(0,5)} – ${sp.end_time.slice(0,5)}</div>
+                <div class="tt-special-label" style="color:${color}">${label}</div>
+                ${sp.exam_supervisor ? `<div class="tt-info-line"><span class="tt-lbl">GV trông thi:</span> ${sp.exam_supervisor}</div>` : ''}
+                ${isAllMode ? `<div class="tt-item-course-tag">${sp.course_name || sp.class_code}</div>` : ''}
+                <button class="tt-del-btn" onclick='deleteRecord("/schedules/${sp.id}","${label}",loadSchedules)'>✕</button>
+            </div>`;
+        });
+
+        // "+" add button: only in single-class mode and within class date range
+        if (inRange) {
+            cellContent += `<button class="tt-add-special-btn" onclick="openAddExamMakeupModal(${parseInt(classId)},'${iso}')" title="Thêm lịch thi / học bù">+</button>`;
+        }
+
+        return `<td class="tt-cell">${cellContent}</td>`;
+    }
+
+    const classRangeTxt = (classStartDay && classEndDay)
+        ? `<span class="tt-class-range">${_fmtDMY(classStartDay)} – ${_fmtDMY(classEndDay)} · ${numSess} buổi</span>`
+        : '';
+
+    // Date picker value
+    const pickerISO = `${weekStart.getFullYear()}-${String(weekStart.getMonth()+1).padStart(2,'0')}-${String(weekStart.getDate()).padStart(2,'0')}`;
+
+    const html = `
+    <div class="tt-nav-bar">
+        <div class="tt-nav-left">
+            <span class="tt-class-chip">${classCode}</span>
+            <span class="tt-course-name">${courseName}</span>
+            ${classRangeTxt}
+        </div>
+        <div class="tt-nav-center">
+            <button class="tt-nav-btn" onclick="_ttWeekOffset--;loadSchedules()">&#8249; Trở về</button>
+            <button class="tt-nav-btn tt-nav-today" onclick="_ttWeekOffset=0;loadSchedules()">Hiện tại</button>
+            <input type="date" class="tt-date-picker" value="${pickerISO}"
+                onchange="(function(v){
+                    const d=new Date(v);
+                    const today=new Date();
+                    const diffDay=Math.round((d-today)/86400000);
+                    _ttWeekOffset=Math.round(diffDay/7);
+                    loadSchedules();
+                })(this.value)">
+            <button class="tt-nav-btn" onclick="_ttWeekOffset++;loadSchedules()">Tiếp &#8250;</button>
+        </div>
+        <div class="tt-nav-right">
+            ${!isAllMode && numSess ? `<div class="tt-progress-mini">
+                <span>${completed} buổi / ${numSess} tuần</span>
+                <div class="tt-prog-bar"><div style="width:${progressPct}%"></div></div>
+            </div>` : `<span class="tt-week-label">${_fmtDMY(weekStart)} – ${_fmtDMY(weekEnd)}</span>`}
+        </div>
+    </div>
+    ${weekBeforeClass ? `<div class="tt-out-of-range">Tuần này trước ngày khai giảng (${_fmtDMY(classStartDay)})</div>` : ''}
+    ${weekAfterClass  ? `<div class="tt-out-of-range">Lớp đã kết thúc vào ${_fmtDMY(classEndDay)}</div>` : ''}
+    <div class="timetable-wrap">
+        <table class="timetable">
+            <thead>
+                <tr>
+                    <th class="tt-head-period">Ca học</th>
+                    ${dayOrder.map(d => {
+                        const dt = weekDates[dayIdx[d]];
+                        return `<th class="tt-head-day"><div class="tt-head-day-name">${dayLabels[d]}</div><div class="tt-head-day-date">${_fmtDM(dt)}</div></th>`;
+                    }).join('')}
+                </tr>
+            </thead>
+            <tbody>
+                <tr class="tt-period-row">
+                    <td class="tt-period-label"><span class="tt-period-name">Lịch học</span></td>
+                    ${dayOrder.map(d => buildCell(d)).join('')}
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <div class="tt-legend">
+        <span class="tt-legend-item"><span class="tt-legend-dot" style="background:#06b6d4"></span>Lịch học</span>
+        <span class="tt-legend-item"><span class="tt-legend-dot" style="background:#fde68a"></span>Lịch thi</span>
+        <span class="tt-legend-item"><span class="tt-legend-dot" style="background:#f59e0b"></span>Học bù</span>
+        <span class="tt-legend-item"><span class="tt-legend-dot" style="background:#22c55e"></span>Hoàn thành</span>
+    </div>`;
+
+    setHtml('schedules-table', html);
+}
+
+window._markAtt = async function(classId, studentId, date, gvPresent, svPresent) {
+    const body = {
+        class_id: classId, student_id: studentId, attendance_date: date,
+        attendance_status: svPresent ? 'PRESENT' : 'ABSENT',
+        teacher_present: gvPresent ? 1 : 0,
+    };
+    const r = await fetchAPI('/attendance', { method: 'POST', body: JSON.stringify(body) });
+    if (r?.ok) loadSchedules();
+    else showToast('Lỗi điểm danh: ' + (r?.data?.error || ''), 'error');
+};
+
+// ── Roster timetable: all students in one class ──────────────────
+async function loadRosterTimetable(classId) {
+    const [schedRes, assignRes, enrollRes] = await Promise.all([
+        fetchAPI(`/schedules?class_id=${classId}`),
+        fetchAPI(`/teacher-assignments?class_id=${classId}`),
+        fetchAPI(`/enrollments?class_id=${classId}&limit=200`),
+    ]);
+
+    if (!schedRes?.ok) { errState('schedules-table'); return; }
+    const allRows   = schedRes.data.data  || [];
+    const assigns   = assignRes?.ok ? (assignRes.data.data   || []) : [];
+    const enrolls   = enrollRes?.ok ? (enrollRes.data.data   || []) : [];
+
+    const schedules = allRows.filter(s => s.schedule_type === 'REGULAR');
+    const specials  = allRows.filter(s => s.schedule_type !== 'REGULAR');
+    const metaRow   = allRows[0] || {};
+
+    const classCode  = metaRow.class_code  || '';
+    const courseName = metaRow.course_name || '';
+    const startDate  = metaRow.class_start_date;
+    const endDate    = metaRow.class_end_date;
+    const numSess    = metaRow.num_sessions || 0;
+
+    // Auto-jump to class start week
+    if (startDate && _ttLastClassId !== classId) {
+        _ttLastClassId = classId;
+        const today      = new Date(); today.setHours(0,0,0,0);
+        const classStart = new Date(startDate); classStart.setHours(0,0,0,0);
+        const diffWeeks  = Math.round((classStart - today) / (7 * 86400000));
+        if (_ttWeekOffset !== diffWeeks) { _ttWeekOffset = diffWeeks; return loadRosterTimetable(classId); }
+    }
+
+    // Paid students set
+    const paidStudentIds = new Set(
+        enrolls.filter(e => e.payment_status === 'PAID' || e.payment_status === 'COMPLETED')
+               .map(e => String(e.student_id))
+    );
+
+    // Teacher assignment map: "studentId_day" → assignment
+    const assignMap = {};
+    assigns.filter(a =>  a.day_of_week).forEach(a => { assignMap[`${a.student_id}_${a.day_of_week}`] = a; });
+    assigns.filter(a => !a.day_of_week).forEach(a => {
+        if (!assignMap[`${a.student_id}_all`]) assignMap[`${a.student_id}_all`] = a;
+    });
+
+    // Group schedules by day_of_week → list of student slots
+    const schedByDay = {};
+    schedules.forEach(s => {
+        if (!schedByDay[s.day_of_week]) schedByDay[s.day_of_week] = [];
+        schedByDay[s.day_of_week].push(s);
+    });
+
+    // Special events by exact date
+    const specialsByDate = {};
+    specials.forEach(s => {
+        const key = s.specific_date ? s.specific_date.split('T')[0] : null;
+        if (!key) return;
+        if (!specialsByDate[key]) specialsByDate[key] = [];
+        specialsByDate[key].push(s);
+    });
+
+    const _toDay = s => s ? new Date(s.split('T')[0]) : null;
+    const classStartDay = _toDay(startDate);
+    const classEndDay   = _toDay(endDate);
+
+    const weekDates = _getWeekDates(_ttWeekOffset);
+    const weekStart = weekDates[0];
+    const weekEnd   = weekDates[6];
+    const dayOrder  = [2,3,4,5,6,7,1];
+    const dayLabels = {1:'CN',2:'Thứ 2',3:'Thứ 3',4:'Thứ 4',5:'Thứ 5',6:'Thứ 6',7:'Thứ 7'};
+    const dayIdx    = {2:0,3:1,4:2,5:3,6:4,7:5,1:6};
+
+    const weekBeforeClass = classStartDay && _toDay(weekEnd.toISOString())   < classStartDay;
+    const weekAfterClass  = classEndDay   && _toDay(weekStart.toISOString()) > classEndDay;
+
+    const totalPaid = paidStudentIds.size;
+
+    function buildRosterCell(d) {
+        const cellDate = _toDay(weekDates[dayIdx[d]].toISOString());
+        const iso      = _fmtISO(weekDates[dayIdx[d]]);
+        const spRows   = specialsByDate[iso] || [];
+        const rows     = schedByDay[d] || [];
+
+        const outOfRange = (classStartDay && cellDate < classStartDay) ||
+                           (classEndDay   && cellDate > classEndDay);
+        const inRange = !outOfRange;
+
+        if (!rows.length && !spRows.length && !inRange) return `<td class="tt-cell tt-cell-empty"></td>`;
+        if (outOfRange && !spRows.length && !rows.length) return `<td class="tt-cell tt-cell-closed"></td>`;
+
+        // Group rows by time slot
+        const timeSlots = {};
+        rows.forEach(s => {
+            const key = `${s.start_time}|${s.end_time}`;
+            if (!timeSlots[key]) timeSlots[key] = { start: s.start_time, end: s.end_time, students: [] };
+            timeSlots[key].students.push(s);
+        });
+
+        let cellContent = '';
+
+        // Render each time slot
+        Object.values(timeSlots).forEach(slot => {
+            const paidCount = slot.students.filter(s => paidStudentIds.has(String(s.student_id))).length;
+            const totalCount = slot.students.length;
+            const slotId = `slot_${d}_${slot.start.replace(':','')}_${Math.random().toString(36).slice(2,6)}`;
+
+            // Only show students that exist (have sv_full_name) — skip orphaned schedules
+                const validStudents = slot.students.filter(s => s.sv_full_name);
+                if (!validStudents.length) return;
+
+                // Pre-compute teacher IDs already assigned to any student in this slot on this day
+                const slotAssignedTeacherIds = validStudents
+                    .map(sv => (assignMap[`${sv.student_id}_${d}`] || assignMap[`${sv.student_id}_all`] || null))
+                    .filter(a => a && a.teacher_id)
+                    .map(a => a.teacher_id);
+
+                const studentRows = validStudents.map(s => {
+                const svName = s.sv_full_name;
+                const isPaid = paidStudentIds.has(String(s.student_id));
+                const assign = assignMap[`${s.student_id}_${d}`] || assignMap[`${s.student_id}_all`] || null;
+                const gvName = assign ? (assign.teacher_name || assign.teacher_code || '') : '';
+                const assignId = assign ? assign.id : 0;
+                const cid = s.class_id;
+                const sid = s.student_id;
+
+                // Busy = teachers assigned to OTHER students in this slot (not this student's own teacher)
+                const busyIds = slotAssignedTeacherIds.filter(tid =>
+                    !assign || tid !== assign.teacher_id
+                );
+
+                const gvHtml = assign
+                    ? `<span class="tt-roster-gv-name">${gvName}</span>
+                       <button class="tt-teacher-btn tt-teacher-edit" onclick="openAssignTeacherModal(${cid},${sid},${assignId},'',${JSON.stringify(busyIds)},${d})">Sửa</button>
+                       <button class="tt-teacher-btn tt-teacher-del"  onclick="deleteStudentTeacher(${assignId})">Xóa</button>`
+                    : `<button class="tt-add-teacher-btn" onclick="openAssignTeacherModal(${cid},${sid},0,'',${JSON.stringify(busyIds)},${d})">+ Thêm GV</button>`;
+
+                return `<div class="tt-roster-student ${isPaid?'tt-roster-paid':'tt-roster-unpaid'}">
+                    <div class="tt-roster-sv-info">
+                        <span class="tt-roster-sv-badge ${isPaid?'paid':'unpaid'}">${isPaid?'TT':'–'}</span>
+                        <span class="tt-roster-sv-name">${svName}</span>
+                    </div>
+                    <div class="tt-roster-gv-row">
+                        <span class="tt-roster-gv-label">GV:</span>
+                        ${gvHtml}
+                    </div>
+                </div>`;
+            }).join('');
+
+            if (!studentRows) return; // skip empty slots
+
+            cellContent += `<div class="tt-roster-slot">
+                <div class="tt-roster-header">
+                    <span class="tt-roster-time">${slot.start.slice(0,5)} – ${slot.end.slice(0,5)}</span>
+                    <div class="tt-roster-badges">
+                        <span class="tt-rc-total">👥 ${validStudents.length}</span>
+                        <span class="tt-rc-paid">${paidCount} TT</span>
+                    </div>
+                </div>
+                <div class="tt-roster-students">${studentRows}</div>
+            </div>`;
+        });
+
+        // Special events (EXAM/MAKEUP)
+        spRows.forEach(sp => {
+            const color = sp.schedule_type === 'EXAM' ? '#fde68a' : '#f59e0b';
+            const label = sp.schedule_type === 'EXAM' ? (sp.exam_label || 'Lịch thi') : 'Học bù';
+            cellContent += `<div class="tt-item tt-item-special" style="border-left:3px solid ${color};background:rgba(253,230,138,.1)">
+                <div class="tt-item-time" style="color:${color}">${sp.start_time.slice(0,5)} – ${sp.end_time.slice(0,5)}</div>
+                <div class="tt-special-label" style="color:${color}">${label}</div>
+                ${sp.exam_supervisor ? `<div class="tt-info-line"><span class="tt-lbl">GV trông thi:</span> ${sp.exam_supervisor}</div>` : ''}
+                <button class="tt-del-btn" onclick='deleteRecord("/schedules/${sp.id}","${label}",loadSchedules)'>✕</button>
+            </div>`;
+        });
+
+        // "+" add button within class range
+        if (inRange) {
+            cellContent += `<button class="tt-add-special-btn" onclick="openAddExamMakeupModal(${parseInt(classId)},'${iso}')" title="Thêm lịch thi / học bù">+</button>`;
+        }
+
+        if (!cellContent) return `<td class="tt-cell tt-cell-closed"></td>`;
+        return `<td class="tt-cell">${cellContent}</td>`;
+    }
+
+    // ── Build HTML ─────────────────────────────────────────────
+    const pctDone = 0; // no per-student attendance in roster mode
+    const weekLabel = `${_fmtDMY(weekStart)} – ${_fmtDMY(weekEnd)}`;
+
+    const html = `
+    <div class="tt-nav-bar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span class="tt-class-chip">${classCode}</span>
+            <span style="font-weight:600;font-size:14px">${courseName}</span>
+            <span class="tt-class-range">${startDate && endDate ? `${_fmtDMY(classStartDay)} – ${_fmtDMY(classEndDay)} · ${numSess} buổi` : ''}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+            <button class="btn-ghost" onclick="_ttWeekOffset--;loadRosterTimetable('${classId}')">‹ Trở về</button>
+            <button class="btn-ghost btn-active" onclick="_ttWeekOffset=0;loadRosterTimetable('${classId}')">Hiện tại</button>
+            <span class="tt-week-label">${weekLabel}</span>
+            <input type="date" class="tt-date-picker" onchange="(function(v){if(!v)return;const d=new Date(v);const today=new Date();today.setHours(0,0,0,0);_ttWeekOffset=Math.round((d-today)/604800000);loadRosterTimetable('${classId}')})(this.value)">
+            <button class="btn-ghost" onclick="_ttWeekOffset++;loadRosterTimetable('${classId}')">Tiếp ›</button>
+            <span style="font-size:12px;color:var(--text-muted)">👥 ${totalPaid} HV đã TT / ${numSess} tuần</span>
+        </div>
+    </div>
+    ${weekBeforeClass ? `<div class="tt-out-of-range">Tuần này trước ngày khai giảng (${_fmtDMY(classStartDay)})</div>` : ''}
+    ${weekAfterClass  ? `<div class="tt-out-of-range">Lớp đã kết thúc vào ${_fmtDMY(classEndDay)}</div>` : ''}
+    <div class="tt-wrap">
+        <table class="tt-table">
+            <thead><tr>
+                <th class="tt-head-cat">CA HỌC</th>
+                ${dayOrder.map(d => {
+                    const dt = weekDates[dayIdx[d]];
+                    return `<th class="tt-head-day"><div class="tt-head-day-name">${dayLabels[d]}</div><div class="tt-head-day-date">${_fmtDM(dt)}</div></th>`;
+                }).join('')}
+            </tr></thead>
+            <tbody>
+                <tr>
+                    <td class="tt-head-cat">Lịch học</td>
+                    ${dayOrder.map(d => buildRosterCell(d)).join('')}
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <div class="tt-legend">
+        <span class="tt-legend-item"><span class="tt-legend-dot" style="background:#06b6d4"></span>Lịch học</span>
+        <span class="tt-legend-item"><span class="tt-legend-dot" style="background:#fde68a"></span>Lịch thi</span>
+        <span class="tt-legend-item"><span class="tt-legend-dot" style="background:#f59e0b"></span>Học bù</span>
+        <span class="tt-legend-item">✅ Đã thanh toán &nbsp; ⏳ Chưa thanh toán</span>
+    </div>`;
+
+    setHtml('schedules-table', html);
+}
+
+async function openAddExamMakeupModal(preClassId, preDate) {
+    const classId   = preClassId || document.getElementById('schedule-class-id')?.value;
+    const studentId = document.getElementById('sched-student-id')?.value;
+    if (!classId || classId === 'all') { showToast('Vui lòng chọn một lớp cụ thể trước', 'warning'); return; }
+
+    const teachersRes = await fetchAPI('/teachers?limit=100');
+    const teachers    = teachersRes?.ok ? (teachersRes.data.data || []) : [];
+    const tvOpts = teachers.map(t => `<option value="${t.full_name||t.teacher_code}">${t.teacher_code} — ${t.full_name||''}</option>`).join('');
+    const dateVal = preDate || _fmtISO(new Date());
+
+    openModal('Thêm Lịch thi / Học bù', `
+        ${field('Loại', `<select id="em-type" onchange="(function(v){
+            document.getElementById('em-exam-fields').style.display=(v==='EXAM')?'block':'none';
+            document.getElementById('em-makeup-fields').style.display=(v==='MAKEUP')?'block':'none';
+        })(this.value)">
+            <option value="EXAM">Lịch thi</option>
+            <option value="MAKEUP">Học bù</option>
+        </select>`)}
+        <div id="em-exam-fields">
+            ${field('Kỳ thi', `<select id="em-label">
+                <option value="Thi giữa kỳ">Thi giữa kỳ</option>
+                <option value="Thi cuối kỳ">Thi cuối kỳ</option>
+            </select>`)}
+            ${field('Giáo viên trông thi', `<select id="em-supervisor">
+                <option value="">-- Chọn GV --</option>${tvOpts}
+            </select>`)}
+        </div>
+        <div id="em-makeup-fields" style="display:none">
+            ${field('Lý do học bù', `<input id="em-reason" type="text" placeholder="Ví dụ: Bù buổi 03/06">`)}
+        </div>
+        ${field('Ngày', `<input id="em-date" type="date" value="${dateVal}">`)}
+        ${field('Giờ bắt đầu', `<input id="em-st" type="time" value="08:00">`)}
+        ${field('Giờ kết thúc', `<input id="em-et" type="time" value="10:00">`)}
+    `, 'Thêm lịch', async () => {
+        const type  = val('em-type');
+        const dateStr = val('em-date');
+        if (!dateStr) { showToast('Vui lòng chọn ngày', 'warning'); return; }
+        const d   = new Date(dateStr);
+        // JS getDay: 0=Sun,1=Mon...6=Sat → our dow: 1=Sun,2=Mon...7=Sat
+        const dow = d.getDay() === 0 ? 1 : d.getDay() + 1;
+        const supervisor = type === 'EXAM' ? (val('em-supervisor') || '') : '';
+        const label      = type === 'EXAM' ? val('em-label') : (val('em-reason') || 'Học bù');
+
+        const p = {
+            class_id:        parseInt(classId),
+            student_id:      studentId ? parseInt(studentId) : null,
+            day_of_week:     dow,
+            specific_date:   dateStr,   // exact date — prevents repeat every week
+            start_time:      val('em-st'),
+            end_time:        val('em-et'),
+            schedule_type:   type,
+            exam_label:      label,
+            exam_supervisor: supervisor,
+        };
+        const r = await fetchAPI('/schedules', { method:'POST', body: JSON.stringify(p) });
+        if (r?.ok) { showToast('Đã thêm lịch!', 'success'); closeModal(); loadSchedules(); }
+        else showToast('Lỗi: ' + (r?.data?.error||''), 'error');
+    });
+}
+
 // ── inline teacher assignment modal (1:1 per student) ─────────
-// busyTeacherIds: array of teacher IDs already assigned to OTHER students in same class
-async function openAssignTeacherModal(classId, studentId, existAssignId, studentName, busyTeacherIds) {
-    const busy = Array.isArray(busyTeacherIds) ? busyTeacherIds : [];
-    const res = await fetchAPI('/teachers?limit=100');
+// dayOfWeek: số thứ (2=T2...7=T7,1=CN) — phân công riêng cho từng buổi
+async function openAssignTeacherModal(classId, studentId, existAssignId, studentName, busyTeacherIds, dayOfWeek) {
+    const busy  = Array.isArray(busyTeacherIds) ? busyTeacherIds : [];
+    const res   = await fetchAPI('/teachers?limit=100');
     const teachers = res?.ok ? (res.data.data || []) : [];
+    const dayLabels = {1:'Chủ nhật',2:'Thứ 2',3:'Thứ 3',4:'Thứ 4',5:'Thứ 5',6:'Thứ 6',7:'Thứ 7'};
+    const dayLabel  = dayOfWeek ? dayLabels[dayOfWeek] || '' : '';
 
     const opts = teachers.map(t => {
         const isBusy = busy.includes(String(t.id)) || busy.includes(t.id);
-        // Only disable if busy AND not the current assignment's teacher
-        if (isBusy) {
-            return `<option value="${t.id}" disabled style="color:#666">${t.teacher_code} — ${t.full_name || t.teacher_code} (Đã có ca)</option>`;
-        }
+        if (isBusy) return `<option value="${t.id}" disabled style="color:#666">${t.teacher_code} — ${t.full_name || t.teacher_code} (Đang bận)</option>`;
         return `<option value="${t.id}">${t.teacher_code} — ${t.full_name || t.teacher_code}</option>`;
     }).join('');
 
-    const title = existAssignId
-        ? `Đổi giáo viên cho ${studentName || 'học viên'}`
-        : `Thêm giáo viên cho ${studentName || 'học viên'}`;
-
-    const busyNote = busy.length
-        ? `<p style="font-size:11px;color:#f59e0b;margin:0 0 8px">⚠️ Giáo viên đã có ca (Đã có ca) không thể chọn trong khung giờ này.</p>`
-        : '';
+    const dayNote = dayLabel ? `<p style="font-size:12px;color:#06b6d4;margin:0 0 10px">📅 Buổi: <strong>${dayLabel}</strong></p>` : '';
+    const title   = existAssignId ? `Đổi GV${dayLabel?' — '+dayLabel:''}` : `Phân công GV${dayLabel?' — '+dayLabel:''}`;
 
     openModal(title, `
-        ${busyNote}
+        ${dayNote}
         ${field('Chọn giáo viên', `<select id="gv-sel" style="width:100%;background:#1e2030;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:14px">
             <option value="">— Chọn giáo viên —</option>${opts}
         </select>`)}
     `, existAssignId ? 'Lưu thay đổi' : 'Phân công', async () => {
         const teacherId = document.getElementById('gv-sel')?.value;
         if (!teacherId) { showToast('Vui lòng chọn giáo viên', 'warning'); return; }
-        const body = JSON.stringify({ teacher_id: teacherId, class_id: classId, student_id: studentId });
-        const r = existAssignId
-            ? await fetchAPI(`/teacher-assignments/${existAssignId}`, { method:'PUT', body })
-            : await fetchAPI('/teacher-assignments', { method:'POST', body });
+        // Always POST — backend deletes existing record for (student+class+day) then inserts fresh
+        // This ensures per-day assignments never bleed into other days
+        const body = JSON.stringify({ teacher_id: teacherId, class_id: classId, student_id: studentId, day_of_week: dayOfWeek || null });
+        const r = await fetchAPI('/teacher-assignments', { method:'POST', body });
         if (r?.ok) { showToast('Phân công thành công!', 'success'); closeModal(); loadSchedules(); }
         else showToast('Lỗi: ' + (r?.data?.error || ''), 'error');
     });
@@ -1204,257 +1852,6 @@ async function deleteStudentTeacher(assignId) {
     else showToast('Lỗi: ' + (r?.data?.error || ''), 'error');
 }
 
-// ── main schedule loader ───────────────────────────────────────
-async function loadSchedules() {
-    const classId = document.getElementById('schedule-class-id')?.value;
-    const filter  = document.querySelector('input[name="sched-filter"]:checked')?.value || 'all';
-    document.querySelectorAll('.tt-filter-tab').forEach(el =>
-        el.classList.toggle('active', el.querySelector('input')?.checked));
-
-    // hide old teacher panel div if present
-    const oldPanel = document.getElementById('class-teacher-panel');
-    if (oldPanel) oldPanel.style.display = 'none';
-
-    if (!classId) {
-        setHtml('schedules-table', '<p style="color:var(--text-muted);text-align:center;padding:32px 0">Chọn lớp học ở trên rồi nhấn 🔍 Xem lịch</p>');
-        return;
-    }
-    loading('schedules-table');
-
-    // fetch schedules + assignment + enrollments for this class in parallel
-    const [schedRes, assignRes, enrollRes] = await Promise.all([
-        fetchAPI(`/schedules?class_id=${classId}`),
-        fetchAPI(`/teacher-assignments?class_id=${classId}`),
-        fetchAPI(`/enrollments?class_id=${classId}`),
-    ]);
-
-    if (!schedRes?.ok) { errState('schedules-table'); return; }
-    let rows = schedRes.data.data || [];
-    // assignments list for this class
-    const assignments = assignRes?.ok ? (assignRes.data.data || []) : [];
-    const assign      = assignments[0] || null;
-    // enrolled students
-    const enrollments = enrollRes?.ok ? (enrollRes.data.data || []) : [];
-    const paidCount   = enrollments.filter(e => e.payment_status === 'PAID' || e.payment_status === 'COMPLETED').length;
-
-    if (filter === 'class') rows = rows.filter(r => r.schedule_type !== 'EXAM');
-    else if (filter === 'exam') rows = rows.filter(r => r.schedule_type === 'EXAM');
-
-    if (rows.length === 0) {
-        setHtml('schedules-table', '<p style="color:var(--text-muted);text-align:center;padding:32px 0">Lớp này chưa có lịch. Lịch sẽ hiện sau khi học sinh đăng ký và thanh toán.</p>');
-        return;
-    }
-
-    const meta       = rows[0];
-    const classCode  = meta.class_code  || '';
-    const courseName = meta.course_name || '';
-    // Class date boundaries (strip time, compare at day level)
-    const _toDay = s => s ? new Date(s.split('T')[0]) : null;
-    const classStartDay = _toDay(meta.class_start_date);
-    const classEndDay   = _toDay(meta.class_end_date);
-    const numSessions   = meta.num_sessions || 0;
-
-    // week dates for column headers
-    const weekDates = _getWeekDates(_ttWeekOffset);
-    // dayOrder: Mon=2,Tue=3,...,Sun=1  →  JS Date getDay: Mon=1..Sun=0
-    const dayOrder  = [2,3,4,5,6,7,1];
-    const dayLabels = {1:'CN',2:'Thứ 2',3:'Thứ 3',4:'Thứ 4',5:'Thứ 5',6:'Thứ 6',7:'Thứ 7'};
-    // weekDates[0]=Mon, [1]=Tue,...,[6]=Sun → map dayOrder index to weekDates index
-    const dayDateIdx = {2:0,3:1,4:2,5:3,6:4,7:5,1:6};
-
-    const typeColor = { REGULAR:'#3b82f6', EXTRA:'#10b981', MAKEUP:'#f59e0b', EXAM:'#f43f5e' };
-    const typeBg    = { REGULAR:'rgba(59,130,246,.13)', EXTRA:'rgba(16,185,129,.13)', MAKEUP:'rgba(245,158,11,.13)', EXAM:'rgba(244,63,94,.13)' };
-    const typeLabel = { REGULAR:'Định kỳ', EXTRA:'Bổ sung', MAKEUP:'Bù giờ', EXAM:'Lịch thi' };
-
-    const periods = [
-        { key:'sang',  label:'Sáng',  sub:'< 12:00'  },
-        { key:'chieu', label:'Chiều', sub:'12–18h' },
-        { key:'toi',   label:'Tối',   sub:'> 18:00'  },
-    ];
-
-    function getPeriod(t) {
-        const h = parseInt((t||'00:00').split(':')[0]);
-        return h < 12 ? 'sang' : h < 18 ? 'chieu' : 'toi';
-    }
-
-    const grid = { sang:{}, chieu:{}, toi:{} };
-    for (const r of rows) {
-        const pk = getPeriod(r.start_time);
-        if (!grid[pk][r.day_of_week]) grid[pk][r.day_of_week] = [];
-        grid[pk][r.day_of_week].push(r);
-    }
-
-    // Build map: student_id → assignment (for 1:1 per-student teacher lookup)
-    const assignMap = {};
-    assignments.forEach(a => { if (a.student_id) assignMap[a.student_id] = a; });
-
-    // Combined student+teacher block — one row per enrolled student
-    function studentTeacherBlock() {
-        if (!enrollments.length) return `<div class="tt-sv-row-empty">Chưa có học viên đăng ký</div>`;
-        return `<div class="tt-sv-rows">
-            <div class="tt-sv-header">📚 ${enrollments.length} học viên &nbsp;<span class="tt-sv-paid-count">${paidCount} đã TT</span></div>
-            ${enrollments.map(e => {
-                const a      = assignMap[e.student_id];
-                const svId   = e.student_id;
-                const svName = (e.full_name || e.student_code || `#${svId}`).replace(/'/g, '');
-                const paid   = e.payment_status === 'PAID' || e.payment_status === 'COMPLETED';
-
-                // Teachers already taken by OTHER students in this class
-                const busyIds = Object.entries(assignMap)
-                    .filter(([sid]) => String(sid) !== String(svId))
-                    .map(([, assign]) => assign.teacher_id);
-                const busyJson = JSON.stringify(busyIds);
-
-                const teacherPart = a
-                    ? `<span class="tt-sv-teacher">👨‍🏫 ${a.teacher_name || a.full_name || a.teacher_code}</span>
-                       <button class="tt-teacher-btn tt-teacher-edit" onclick="openAssignTeacherModal(${classId},${svId},${a.id},'${svName.slice(0,20)}',${busyJson})">Sửa</button>
-                       <button class="tt-teacher-btn tt-teacher-del"  onclick="deleteStudentTeacher(${a.id})">Xóa</button>`
-                    : `<button class="tt-add-teacher-btn" onclick="openAssignTeacherModal(${classId},${svId},0,'${svName.slice(0,20)}',${busyJson})">+ Thêm GV</button>`;
-
-                return `<div class="tt-sv-row">
-                    <span class="tt-sv-name ${paid?'tt-sv-paid':'tt-sv-unpaid'}" title="${paid?'Đã TT':'Chưa TT'}">${e.full_name || e.student_code}</span>
-                    <div class="tt-sv-teacher-wrap">${teacherPart}</div>
-                </div>`;
-            }).join('')}
-        </div>`;
-    }
-
-    const weekStart = weekDates[0];
-    const weekEnd   = weekDates[6];
-
-    // Determine if this entire week is before/after class range
-    const weekStartDay = _toDay(weekStart.toISOString());
-    const weekEndDay   = _toDay(weekEnd.toISOString());
-    const weekBeforeClass = classStartDay && weekEndDay   < classStartDay;
-    const weekAfterClass  = classEndDay   && weekStartDay > classEndDay;
-
-    const classRangeTxt = (classStartDay && classEndDay)
-        ? `<span style="font-size:11px;color:var(--text-faint)">📅 ${_fmtDMY(classStartDay)} – ${_fmtDMY(classEndDay)}${numSessions ? ` · ${numSessions} buổi` : ''}</span>`
-        : '';
-
-    const html = `
-    <div class="tt-nav-bar">
-        <div class="tt-nav-left">
-            <span class="tt-class-chip">${classCode}</span>
-            <span class="tt-course-name">${courseName}</span>
-            ${classRangeTxt}
-        </div>
-        <div class="tt-nav-center">
-            <button class="tt-nav-btn" onclick="_ttWeekOffset--;loadSchedules()">&#8249; Trở về</button>
-            <button class="tt-nav-btn tt-nav-today" onclick="_ttWeekOffset=0;loadSchedules()">Hiện tại</button>
-            <span class="tt-week-label">${_fmtDMY(weekStart)} – ${_fmtDMY(weekEnd)}</span>
-            <button class="tt-nav-btn" onclick="_ttWeekOffset++;loadSchedules()">Tiếp &#8250;</button>
-        </div>
-        <div class="tt-nav-right">
-            <span style="font-size:12px;color:var(--text-faint)">${rows.length} lịch</span>
-        </div>
-    </div>
-    ${weekBeforeClass ? `<div class="tt-out-of-range">⏳ Tuần này trước ngày khai giảng (${_fmtDMY(classStartDay)})</div>` : ''}
-    ${weekAfterClass  ? `<div class="tt-out-of-range">🏁 Lớp đã kết thúc vào ${_fmtDMY(classEndDay)}</div>` : ''}
-    <div class="timetable-wrap">
-        <table class="timetable">
-            <thead>
-                <tr>
-                    <th class="tt-head-period">Ca học</th>
-                    ${dayOrder.map(d => {
-                        const dt = weekDates[dayDateIdx[d]];
-                        return `<th class="tt-head-day"><div class="tt-head-day-name">${dayLabels[d]}</div><div class="tt-head-day-date">${_fmtDM(dt)}</div></th>`;
-                    }).join('')}
-                </tr>
-            </thead>
-            <tbody>
-                ${periods.map(p => `
-                <tr class="tt-period-row">
-                    <td class="tt-period-label">
-                        <span class="tt-period-name">${p.label}</span>
-                        <span class="tt-period-sub">${p.sub}</span>
-                    </td>
-                    ${dayOrder.map(d => {
-                        const cells    = grid[p.key][d] || [];
-                        const cellDate = _toDay(weekDates[dayDateIdx[d]].toISOString());
-                        const outOfRange = (classStartDay && cellDate < classStartDay) ||
-                                           (classEndDay   && cellDate > classEndDay);
-                        if (!cells.length || outOfRange) return `<td class="tt-cell tt-cell-empty${outOfRange?' tt-cell-closed':''}"></td>`;
-                        return `<td class="tt-cell">${cells.map(s => `
-                            <div class="tt-item" style="border-left:3px solid ${typeColor[s.schedule_type]||'#6366f1'};background:${typeBg[s.schedule_type]||'rgba(99,102,241,.1)'}">
-                                <div class="tt-item-time">${s.start_time.slice(0,5)} – ${s.end_time.slice(0,5)}</div>
-                                <div class="tt-item-course">${courseName}</div>
-                                ${studentTeacherBlock()}
-                                <div class="tt-item-type" style="color:${typeColor[s.schedule_type]||'#6366f1'}">${typeLabel[s.schedule_type]||s.schedule_type}</div>
-                                <button class="tt-del-btn" title="Xóa buổi" onclick='deleteRecord("/schedules/${s.id}","buổi ${dayLabels[d]} ${s.start_time.slice(0,5)}",loadSchedules)'>✕</button>
-                            </div>`).join('')}</td>`;
-                    }).join('')}
-                </tr>`).join('')}
-            </tbody>
-        </table>
-    </div>
-    <div class="tt-legend">
-        ${Object.entries(typeLabel).map(([k,v])=>`
-        <span class="tt-legend-item">
-            <span class="tt-legend-dot" style="background:${typeColor[k]}"></span>${v}
-        </span>`).join('')}
-    </div>`;
-
-    setHtml('schedules-table', html);
-}
-
-async function openAddScheduleModal() {
-    const preselectedClassId = document.getElementById('schedule-class-id')?.value || '';
-    openModal('modal_add_schedule', `<div class="loading-placeholder" style="padding:24px 0">${t('loading')}</div>`, 'btn_add_schedule', null);
-
-    const classRes = await fetchAPI('/classes?limit=200');
-    const classes = classRes?.ok ? (classRes.data.data || []) : [];
-    const classOpts = classes.length
-        ? classes.map(c => `<option value="${c.id}" ${c.id == preselectedClassId ? 'selected' : ''}>[${c.class_code}] ${c.course_name || ''} (${c.status})</option>`).join('')
-        : `<option value="" disabled>Không có lớp nào</option>`;
-
-    const days = [
-        [2,'Thứ Hai'],[3,'Thứ Ba'],[4,'Thứ Tư'],[5,'Thứ Năm'],
-        [6,'Thứ Sáu'],[7,'Thứ Bảy'],[1,'Chủ Nhật'],
-    ];
-
-    document.getElementById('modal-body').innerHTML = `
-        ${field('Lớp học *', `<select id="f-sci"><option value="">-- Chọn lớp --</option>${classOpts}</select>`)}
-        ${field('Thứ trong tuần *', `<select id="f-sdow">${days.map(([v,l]) => `<option value="${v}">${l}</option>`).join('')}</select>`)}
-        ${field('Giờ bắt đầu *', `<input id="f-sst" type="time" value="08:00">`)}
-        ${field('Giờ kết thúc *', `<input id="f-set" type="time" value="10:00">`)}
-        ${field('Loại lịch', `<select id="f-stype">
-            <option value="REGULAR">📘 Định kỳ (thường xuyên)</option>
-            <option value="EXTRA">📗 Bổ sung</option>
-            <option value="MAKEUP">📙 Bù giờ</option>
-        </select>`)}
-    `;
-
-    _modalCb = async () => {
-        const p = {
-            class_id:      ival('f-sci'),
-            day_of_week:   ival('f-sdow'),
-            start_time:    val('f-sst'),
-            end_time:      val('f-set'),
-            schedule_type: val('f-stype'),
-        };
-        if (!p.class_id || !p.start_time || !p.end_time) {
-            showToast('Vui lòng chọn lớp và điền giờ học', 'warning'); return;
-        }
-        if (p.start_time >= p.end_time) {
-            showToast('Giờ kết thúc phải sau giờ bắt đầu', 'warning'); return;
-        }
-        const res = await fetchAPI('/schedules', { method: 'POST', body: JSON.stringify(p) });
-        if (res?.ok) {
-            showToast('Tạo lịch học thành công', 'success');
-            closeModal();
-            const sel = document.getElementById('schedule-class-id');
-            if (sel) sel.value = p.class_id;
-            loadSchedules();
-        } else {
-            const err = res?.data?.error || 'Lỗi không xác định';
-            const det = res?.data?.details;
-            let msg = err;
-            if (det?.length > 0) msg += ` — trùng với lớp "${det[0]?.class_code || ''}"`;
-            showToast('Lỗi tạo lịch: ' + msg, 'error');
-        }
-    };
-}
 
 // ============================================================
 // ENROLLMENTS
@@ -1545,33 +1942,62 @@ function buildDaySchedulePicker() {
         {v:5,l:'Thứ 5'},{v:6,l:'Thứ 6'},{v:7,l:'Thứ 7'},{v:1,l:'Chủ nhật'},
     ];
     return `
-    <div class="day-schedule-list">
-        ${days.map(d => `
-        <div class="day-schedule-row">
-            <label class="day-pill" id="dpill-${d.v}">
-                <input type="checkbox" name="sched_day" value="${d.v}"
-                    onchange="(function(el){
-                        document.getElementById('dpill-${d.v}').classList.toggle('selected', el.checked);
-                        document.getElementById('dtime-${d.v}').style.display = el.checked ? 'flex' : 'none';
-                    })(this)">
-                ${d.l}
-            </label>
-            <div class="day-time-inputs" id="dtime-${d.v}" style="display:none">
-                <input type="time" id="ds-${d.v}" value="17:00" class="day-time-input"
-                    oninput="document.getElementById('de-${d.v}').value=addHours(this.value,2)">
-                <span class="day-time-sep">→</span>
-                <input type="time" id="de-${d.v}" value="19:00" class="day-time-input"
-                    oninput="document.getElementById('ds-${d.v}').value=addHours(this.value,-2)">
-            </div>
-        </div>`).join('')}
+    <div class="dsp-wrap">
+        <div class="dsp-pills" id="dsp-pills">
+            ${days.map(d => `
+            <button type="button" class="dsp-pill" id="dpill-${d.v}" data-day="${d.v}"
+                onclick="dspToggle(${d.v},'${d.l}')">${d.l}</button>`).join('')}
+        </div>
+        <div class="dsp-selected" id="dsp-selected"></div>
+        ${days.map(d => `<input type="hidden" name="sched_day" value="${d.v}" id="dchk-${d.v}" disabled>`).join('')}
     </div>`;
+}
+
+function dspToggle(dayVal, dayLabel) {
+    const selectedWrap = document.getElementById('dsp-selected');
+    const pill = document.getElementById(`dpill-${dayVal}`);
+    const hidden = document.getElementById(`dchk-${dayVal}`);
+    const existRow = document.getElementById(`drow-${dayVal}`);
+
+    if (existRow) {
+        // Deselect: remove row, reset pill
+        existRow.remove();
+        pill.classList.remove('active');
+        hidden.disabled = true;
+        return;
+    }
+
+    const currentSelected = selectedWrap.querySelectorAll('.dsp-time-row').length;
+    if (currentSelected >= 2) {
+        window.showToast && showToast('Chỉ được chọn tối đa 2 ngày học / tuần', 'warning');
+        return;
+    }
+
+    // Add time row
+    pill.classList.add('active');
+    hidden.disabled = false;
+    const defStart = '17:00';
+    const defEnd   = '19:00';
+    const row = document.createElement('div');
+    row.className = 'dsp-time-row';
+    row.id = `drow-${dayVal}`;
+    row.innerHTML = `
+        <span class="dsp-day-label">${dayLabel}</span>
+        <input type="time" id="ds-${dayVal}" value="${defStart}" class="day-time-input"
+            oninput="document.getElementById('de-${dayVal}').value=addHours(this.value,2)">
+        <span class="day-time-sep">→</span>
+        <input type="time" id="de-${dayVal}" value="${defEnd}" class="day-time-input"
+            oninput="document.getElementById('ds-${dayVal}').value=addHours(this.value,-2)">
+        <button type="button" class="dsp-remove" onclick="dspToggle(${dayVal},'${dayLabel}')">✕</button>
+    `;
+    selectedWrap.appendChild(row);
 }
 
 function getScheduleData() {
     return [1,2,3,4,5,6,7]
         .filter(d => {
-            const cb = document.querySelector(`input[name="sched_day"][value="${d}"]`);
-            return cb && cb.checked;
+            const row = document.getElementById(`drow-${d}`);
+            return !!row;
         })
         .map(d => ({
             day:   d,
@@ -1581,7 +2007,7 @@ function getScheduleData() {
         .filter(item => item.start < item.end);
 }
 
-async function quickPayTuition(tuitionId, enrollmentId, classId, reloadFn) {
+async function quickPayTuition(tuitionId, enrollmentId, classId, reloadFn, studentId) {
     const methods = [['CASH','Tiền mặt'],['BANK_TRANSFER','Chuyển khoản'],['CARD','Thẻ']];
 
     openModal('Thanh toán & Lịch học', `
@@ -1590,8 +2016,7 @@ async function quickPayTuition(tuitionId, enrollmentId, classId, reloadFn) {
         <div class="schedule-picker-section">
             <div class="schedule-picker-title">📅 Lịch học của học viên</div>
             <div class="schedule-picker-hint">
-                Chọn thứ và nhập <strong>giờ bắt đầu</strong> — giờ kết thúc tự động +2 tiếng.<br>
-                <span style="font-size:11px">Mỗi buổi học cố định <strong>2 tiếng</strong>.</span>
+                Chọn đúng <strong>2 ngày</strong> học trong tuần — mỗi buổi cố định <strong>2 tiếng</strong>.
             </div>
             ${buildDaySchedulePicker()}
             <p style="font-size:11px;color:var(--text-faint);margin-top:10px">
@@ -1603,7 +2028,10 @@ async function quickPayTuition(tuitionId, enrollmentId, classId, reloadFn) {
         const schedules = getScheduleData();
 
         if (schedules.length === 0) {
-            showToast('Vui lòng chọn ít nhất một buổi học và kiểm tra khung giờ', 'warning'); return;
+            showToast('Vui lòng chọn 2 ngày học trong tuần', 'warning'); return;
+        }
+        if (schedules.length < 2) {
+            showToast('Cần chọn đủ 2 ngày học / tuần', 'warning'); return;
         }
         const invalidDay = schedules.find(s => s.start >= s.end);
         if (invalidDay) {
@@ -1629,6 +2057,7 @@ async function quickPayTuition(tuitionId, enrollmentId, classId, reloadFn) {
                         method: 'POST',
                         body: JSON.stringify({
                             class_id:      classId,
+                            student_id:    studentId || null,
                             day_of_week:   s.day,
                             start_time:    s.start,
                             end_time:      s.end,

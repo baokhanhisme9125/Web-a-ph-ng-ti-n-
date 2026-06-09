@@ -95,7 +95,7 @@ const TRANSLATIONS = {
         col_teacher_incharge: 'GV phụ trách',
         col_classroom:        'Phòng học',
         col_max_students:     'Sĩ số tối đa',
-        col_duration_weeks:   'Số buổi học',
+        col_duration_weeks:   'Số tuần học',
         col_tuition_fee:      'Học phí',
         col_start_date:       'Bắt đầu',
         col_end_date:         'Kết thúc',
@@ -174,7 +174,7 @@ const TRANSLATIONS = {
         // --- Modal form labels ---
         lbl_course_code:     'Mã khóa học *',
         lbl_course_name:     'Tên khóa học *',
-        lbl_duration_weeks:  'Số buổi học *',
+        lbl_duration_weeks:  'Số tuần học *',
         lbl_tuition_fee_f:   'Học phí (VNĐ) *',
         lbl_description:     'Mô tả',
         lbl_status:          'Trạng thái',
